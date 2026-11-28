@@ -1,0 +1,13 @@
+---
+description: MediCare mobile lists are tables, and the screen stays above the keyboard
+alwaysApply: true
+---
+
+# MediCare mobile screens
+
+Applies to `medical-store-mobile`.
+
+- When the keyboard is open, the screen and any open form drawer move up by the keyboard height so the field being filled stays visible. Use the shared `Screen` and `FormDrawer` keyboard padding. Do not leave inputs behind the keyboard.
+- Record lists use `DataTable`, not cards. Each table has pagination and a Filters button that opens a drawer with more than one filter.
+- Forms, chat messages, and invoice line editors can stay as fields. New record lists follow the table rule.
+---

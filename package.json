@@ -1,0 +1,89 @@
+{
+  "name": "medical-store-desktop",
+  "version": "1.0.0",
+  "description": "Medical Store Management Desktop Application",
+  "main": "dist-electron/main.js",
+  "author": "Medical Store",
+  "license": "MIT",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.json --noEmit && vite build",
+    "preview": "vite preview",
+    "electron:dev": "vite",
+    "dist": "npm run build && electron-builder --win nsis zip",
+    "share": "npm run dist",
+    "test": "vitest run",
+    "test:report": "vitest run --reporter=verbose --reporter=json --outputFile.json=test-results/report.json",
+    "postinstall": "electron-builder install-app-deps",
+    "saas:up": "docker compose -f saas/docker-compose.yml up -d",
+    "saas:down": "docker compose -f saas/docker-compose.yml down",
+    "saas:install": "npm install --prefix saas",
+    "saas:dev": "npm run dev --prefix saas",
+    "saas:migrate": "npm run migrate --prefix saas"
+  },
+  "dependencies": {
+    "@fontsource/inter": "^5.3.0",
+    "better-sqlite3": "^11.8.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-router-dom": "^6.28.1",
+    "recharts": "^2.15.0"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.12",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.6",
+    "vite-plugin-electron": "^0.28.8",
+    "vite-plugin-electron-renderer": "^0.14.6",
+    "vitest": "^2.1.9"
+  },
+  "build": {
+    "appId": "com.medicalstore.app",
+    "productName": "Medical Store Manager",
+    "directories": {
+      "output": "share"
+    },
+    "forceCodeSigning": false,
+    "asarUnpack": [
+      "**/*.node",
+      "**/node_modules/better-sqlite3/**"
+    ],
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "package.json"
+    ],
+    "win": {
+      "signAndEditExecutable": false,
+      "verifyUpdateCodeSignature": false,
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Medical Store Manager",
+      "artifactName": "MedicalStoreManager-Setup-${version}.exe"
+    }
+  }
+}

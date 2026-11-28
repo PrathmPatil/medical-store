@@ -1,0 +1,156 @@
+openapi: 3.0.3
+info:
+  title: Medical Store Manager SaaS API
+  version: 1.0.0
+  description: |
+    Scaffold OpenAPI for the cloud backend. Desktop sync and admin PWA will target these paths.
+servers:
+  - url: http://localhost:8080/api/v1
+paths:
+  /auth/login:
+    post:
+      summary: Login and optionally register device
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string }
+                password: { type: string }
+                deviceFingerprint: { type: string }
+                organizationSlug: { type: string }
+      responses:
+        '200': { description: Session token }
+        '501': { description: Scaffold not implemented }
+  /auth/password-reset/request:
+    post:
+      summary: Request password reset email
+      responses:
+        '202': { description: Accepted }
+  /auth/mfa/verify:
+    post:
+      summary: Verify MFA challenge
+      responses:
+        '200': { description: OK }
+  /auth/me:
+    get:
+      summary: Current membership context
+      responses:
+        '200': { description: Me }
+  /organizations:
+    post:
+      summary: Onboard tenant
+      responses:
+        '201': { description: Created }
+  /organizations/{id}/branches:
+    post:
+      summary: Create branch/store
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '201': { description: Created }
+  /sync/push:
+    post:
+      summary: Push offline operations
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SyncPushRequest'
+      responses:
+        '202': { description: Accepted with per-operation results }
+  /sync/pull:
+    get:
+      summary: Pull changes since cursor
+      parameters:
+        - in: query
+          name: cursor
+          schema: { type: integer }
+      responses:
+        '200': { description: Change set }
+  /sync/status:
+    get:
+      summary: Sync health for device/org
+      responses:
+        '200': { description: Status }
+  /notifications/send:
+    post:
+      summary: Queue WhatsApp/SMS/email
+      responses:
+        '202': { description: Queued }
+  /items:
+    get:
+      summary: List catalog items
+      responses:
+        '200': { description: Items }
+    post:
+      summary: Create catalog item
+      responses:
+        '201': { description: Created }
+  /sales:
+    post:
+      summary: Create sale (idempotent)
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          schema: { type: string }
+      responses:
+        '201': { description: Posted }
+  /stock/transfers:
+    post:
+      summary: Inter-store transfer
+      responses:
+        '201': { description: Created }
+  /prescriptions:
+    post:
+      summary: Upload prescription metadata/file
+      responses:
+        '201': { description: Created }
+  /payments/intents:
+    post:
+      summary: Create payment gateway intent
+      responses:
+        '201': { description: Intent }
+components:
+  schemas:
+    SyncPushRequest:
+      type: object
+      required: [deviceId, operations]
+      properties:
+        deviceId: { type: string }
+        operations:
+          type: array
+          items:
+            type: object
+            required: [operationId, type, occurredAt, payload]
+            properties:
+              operationId: { type: string }
+              type:
+                type: string
+                enum:
+                  - sale.create
+                  - sale.void
+                  - purchase.receive
+                  - stock.adjust
+                  - return.create
+                  - delivery.event
+                  - chat.send
+              occurredAt: { type: string, format: date-time }
+              payload: { type: object }
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  parameters:
+    OrganizationHeader:
+      in: header
+      name: x-organization-id
+      schema: { type: string, format: uuid }
+      description: Temporary until JWT claims are live

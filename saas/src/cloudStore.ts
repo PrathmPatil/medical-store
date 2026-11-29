@@ -5,7 +5,7 @@ function postgresEnabled() {
 }
 
 async function pg() {
-  return import('./storePg');
+  return import('./storePg.js');
 }
 
 export async function initCloudStore() {

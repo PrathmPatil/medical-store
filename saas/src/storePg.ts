@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import { Pool, type QueryResultRow } from 'pg';
+import { config } from './config';
 
-const connectionString = process.env.DATABASE_URL || '';
+const connectionString = config.databaseUrl || '';
 const pool = new Pool({
   connectionString,
   ssl: /localhost|127\.0\.0\.1/.test(connectionString) ? undefined : { rejectUnauthorized: false },

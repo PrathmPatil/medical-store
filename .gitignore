@@ -17,3 +17,4 @@ saas/data/
 *.db-wal
 *.db-shm
 *.tsbuildinfo
+.neon

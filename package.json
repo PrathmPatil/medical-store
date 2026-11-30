@@ -46,7 +46,7 @@
   },
   "build": {
     "appId": "com.medicalstore.app",
-    "productName": "Medical Store Manager",
+    "productName": "MediCare Medical Store",
     "directories": {
       "output": "share"
     },
@@ -61,6 +61,7 @@
       "package.json"
     ],
     "win": {
+      "icon": "build/app-icon.ico",
       "signAndEditExecutable": false,
       "verifyUpdateCodeSignature": false,
       "target": [
@@ -84,8 +85,10 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Medical Store Manager",
-      "artifactName": "MedicalStoreManager-Setup-${version}.exe"
+      "installerIcon": "build/app-icon.ico",
+      "uninstallerIcon": "build/app-icon.ico",
+      "shortcutName": "MediCare Medical Store",
+      "artifactName": "MediCareMedicalStore-Setup-${version}.exe"
     }
   }
 }

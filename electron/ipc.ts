@@ -3506,10 +3506,10 @@ export function registerIpcHandlers() {
     requirePlatformOwner();
     return getStore(id) || null;
   });
-  ipcMain.handle('platform:stores:create', (_e, payload) => {
+  ipcMain.handle('platform:stores:create', async (_e, payload) => {
     requirePlatformOwner();
     try {
-      return createStore(payload);
+      return await createStore(payload);
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : 'Create failed' };
     }

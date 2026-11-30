@@ -1,5 +1,6 @@
 import { getDb, syncUsersToService } from './db';
 import { hashPassword } from './crypto';
+import { CENTRAL_API_URL, PLATFORM_OWNER_KEY } from './central';
 
 export type PlatformPlan = {
   id: number;
@@ -29,6 +30,8 @@ export type PlatformStore = {
   credit_balance: number;
   login_username?: string | null;
   login_user_id?: number | null;
+  shop_code?: string | null;
+  cloud_organization_id?: string | null;
   notes: string;
   created_at: string;
   updated_at: string;
@@ -43,6 +46,50 @@ function ensureStoreLoginColumns() {
   }
   if (!cols.some((c) => c.name === 'login_user_id')) {
     db.exec(`ALTER TABLE platform_stores ADD COLUMN login_user_id INTEGER`);
+  }
+  if (!cols.some((c) => c.name === 'shop_code')) {
+    db.exec(`ALTER TABLE platform_stores ADD COLUMN shop_code TEXT`);
+  }
+  if (!cols.some((c) => c.name === 'cloud_organization_id')) {
+    db.exec(`ALTER TABLE platform_stores ADD COLUMN cloud_organization_id TEXT`);
+  }
+}
+
+async function provisionCloudShop(input: { name: string; ownerName?: string; storeCode?: string }) {
+  try {
+    const res = await fetch(`${CENTRAL_API_URL}/api/v1/owner/provision-shop`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-platform-key': PLATFORM_OWNER_KEY,
+      },
+      body: JSON.stringify({
+        name: input.name,
+        ownerName: input.ownerName,
+        storeCode: input.storeCode,
+      }),
+    });
+    const json = (await res.json()) as {
+      ok?: boolean;
+      error?: string;
+      organizationId?: string;
+      shopCode?: string;
+      name?: string;
+    };
+    if (!res.ok || !json.organizationId || !json.shopCode) {
+      return { ok: false as const, error: json.error || `HTTP ${res.status}` };
+    }
+    return {
+      ok: true as const,
+      organizationId: json.organizationId,
+      shopCode: json.shopCode,
+      name: json.name || input.name,
+    };
+  } catch (err) {
+    return {
+      ok: false as const,
+      error: err instanceof Error ? err.message : 'Cloud shop provision failed',
+    };
   }
 }
 
@@ -267,7 +314,7 @@ export function resetStoreLoginPassword(storeId: number, password = 'store1234')
   };
 }
 
-export function createStore(payload: {
+export async function createStore(payload: {
   code: string;
   name: string;
   owner_name?: string;
@@ -290,14 +337,29 @@ export function createStore(payload: {
     userId: number;
     must_change_password: boolean;
   };
-  const result = { storeId: 0, login: null as LoginCreds | null };
+  const result = {
+    storeId: 0,
+    login: null as LoginCreds | null,
+    shopCode: null as string | null,
+    cloudOrganizationId: null as string | null,
+  };
+
+  const cloud = await provisionCloudShop({
+    name: payload.name,
+    ownerName: payload.owner_name,
+    storeCode: payload.code,
+  });
+  if (cloud.ok) {
+    result.shopCode = cloud.shopCode;
+    result.cloudOrganizationId = cloud.organizationId;
+  }
 
   const tx = db.transaction(() => {
     const res = db
       .prepare(
         `INSERT INTO platform_stores
-         (code, name, owner_name, phone, email, city, address, status, plan_id, subscribed_until, notes)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         (code, name, owner_name, phone, email, city, address, status, plan_id, subscribed_until, notes, shop_code, cloud_organization_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         payload.code.trim(),
@@ -310,7 +372,9 @@ export function createStore(payload: {
         payload.status || 'trial',
         payload.plan_id || null,
         payload.subscribed_until || null,
-        payload.notes || ''
+        payload.notes || '',
+        result.shopCode,
+        result.cloudOrganizationId
       );
     result.storeId = Number(res.lastInsertRowid);
     result.login = createStoreAdminLogin({
@@ -334,6 +398,9 @@ export function createStore(payload: {
     id: result.storeId,
     login_username: result.login?.username,
     login_password: result.login?.password,
+    shop_code: result.shopCode,
+    cloud_organization_id: result.cloudOrganizationId,
+    cloud_error: cloud.ok ? undefined : cloud.error,
   };
 }
 

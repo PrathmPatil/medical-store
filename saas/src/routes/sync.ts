@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { requireTenant } from '../middleware/tenant';
-import { pullChanges, pushOperations, syncStatus } from '../cloudStore';
+import { deviceBelongsToOrg, pullChanges, pushOperations, syncStatus } from '../cloudStore';
 
 export const syncRouter = Router();
 
@@ -26,6 +26,32 @@ const pushSchema = z.object({
   ),
 });
 
+async function requireShopDevice(
+  req: { tenant?: { organizationId?: string; correlationId?: string }; header: (name: string) => string | undefined; body?: { deviceId?: string } },
+  res: { status: (code: number) => { json: (body: unknown) => void } },
+  deviceId: string
+) {
+  const organizationId = req.tenant?.organizationId;
+  if (!organizationId || !deviceId) {
+    res.status(401).json({
+      error: 'DEVICE_NOT_IN_SHOP',
+      message: 'Register or join this medical shop before syncing.',
+      correlationId: req.tenant?.correlationId,
+    });
+    return false;
+  }
+  const ok = await deviceBelongsToOrg(organizationId, deviceId);
+  if (!ok) {
+    res.status(403).json({
+      error: 'DEVICE_NOT_IN_SHOP',
+      message: 'This device is not linked to that medical shop. Join with the shop code first.',
+      correlationId: req.tenant?.correlationId,
+    });
+    return false;
+  }
+  return true;
+}
+
 syncRouter.post('/push', requireTenant, async (req, res) => {
   const parsed = pushSchema.safeParse(req.body);
   if (!parsed.success) {
@@ -33,6 +59,7 @@ syncRouter.post('/push', requireTenant, async (req, res) => {
   }
 
   const organizationId = req.tenant!.organizationId!;
+  if (!(await requireShopDevice(req, res, parsed.data.deviceId))) return;
   const results = await pushOperations(organizationId, parsed.data.deviceId, parsed.data.operations);
 
   res.json({
@@ -48,6 +75,7 @@ syncRouter.get('/pull', requireTenant, async (req, res) => {
   const cursor = Number(req.query.cursor || 0);
   const deviceId = String(req.header('x-device-id') || '');
   const organizationId = req.tenant!.organizationId!;
+  if (!(await requireShopDevice(req, res, deviceId))) return;
   const page = await pullChanges(organizationId, Number.isFinite(cursor) ? cursor : 0, deviceId);
 
   res.json({

@@ -93,9 +93,37 @@ const insertChange = db.prepare(
    VALUES (?, ?, ?, ?, ?)`
 );
 
+export function deviceBelongsToOrg(organizationId: string, deviceId: string) {
+  return Boolean(
+    db
+      .prepare(`SELECT 1 FROM counters WHERE organization_id = ? AND device_id = ?`)
+      .get(organizationId, deviceId)
+  );
+}
+
+export function touchCounter(organizationId: string, deviceId: string) {
+  db.prepare(
+    `UPDATE counters SET last_seen = datetime('now') WHERE organization_id = ? AND device_id = ?`
+  ).run(organizationId, deviceId);
+}
+
 export function pushOperations(organizationId: string, deviceId: string, operations: CloudOperation[]) {
   const org = db.prepare(`SELECT id FROM organizations WHERE id = ?`).get(organizationId);
-  if (org) rememberCounter(organizationId, deviceId, 'counter');
+  if (!org) {
+    return operations.map((op) => ({
+      operationId: op.operationId,
+      status: 'rejected',
+      reason: 'ORGANIZATION_NOT_FOUND',
+    }));
+  }
+  if (!deviceBelongsToOrg(organizationId, deviceId)) {
+    return operations.map((op) => ({
+      operationId: op.operationId,
+      status: 'rejected',
+      reason: 'DEVICE_NOT_IN_SHOP',
+    }));
+  }
+  touchCounter(organizationId, deviceId);
   const results: PushResult[] = [];
   for (const op of operations) {
     const existing = findOp.get(organizationId, op.operationId) as
@@ -227,7 +255,7 @@ function rememberCounter(organizationId: string, deviceId: string, kind: string,
   ).run(organizationId, deviceId, kind || 'counter', label || null);
 }
 
-export function registerMedicalShop(input: { name: string; deviceId: string; kind?: string; ownerName?: string }) {
+export function provisionMedicalShop(input: { name: string; ownerName?: string; storeCode?: string }) {
   const name = input.name.trim() || 'Medical shop';
   let code = shopCode();
   for (let i = 0; i < 5; i++) {
@@ -239,8 +267,25 @@ export function registerMedicalShop(input: { name: string; deviceId: string; kin
   db.prepare(
     `INSERT INTO organizations (id, name, shop_code, owner_name) VALUES (?, ?, ?, ?)`
   ).run(id, name, code, input.ownerName?.trim() || null);
-  rememberCounter(id, input.deviceId, input.kind || 'desktop', 'Medical owner');
-  return { organizationId: id, shopCode: code, name };
+  return {
+    organizationId: id,
+    shopCode: code,
+    name,
+    storeCode: input.storeCode?.trim() || null,
+  };
+}
+
+export function registerMedicalShop(input: { name: string; deviceId: string; kind?: string; ownerName?: string }) {
+  const provisioned = provisionMedicalShop({
+    name: input.name,
+    ownerName: input.ownerName,
+  });
+  rememberCounter(provisioned.organizationId, input.deviceId, input.kind || 'desktop', 'Medical owner');
+  return {
+    organizationId: provisioned.organizationId,
+    shopCode: provisioned.shopCode,
+    name: provisioned.name,
+  };
 }
 
 export function joinMedicalShop(input: { shopCode: string; deviceId: string; kind?: string; label?: string }) {

@@ -38,6 +38,12 @@ export async function syncStatus(...args: Parameters<typeof sqlite.syncStatus>) 
   return store.syncStatus(...args);
 }
 
+export async function provisionMedicalShop(...args: Parameters<typeof sqlite.provisionMedicalShop>) {
+  if (!postgresEnabled()) return sqlite.provisionMedicalShop(...args);
+  const store = await pg();
+  return store.provisionMedicalShop(...args);
+}
+
 export async function registerMedicalShop(...args: Parameters<typeof sqlite.registerMedicalShop>) {
   if (!postgresEnabled()) return sqlite.registerMedicalShop(...args);
   const store = await pg();
@@ -48,6 +54,12 @@ export async function joinMedicalShop(...args: Parameters<typeof sqlite.joinMedi
   if (!postgresEnabled()) return sqlite.joinMedicalShop(...args);
   const store = await pg();
   return store.joinMedicalShop(...args);
+}
+
+export async function deviceBelongsToOrg(...args: Parameters<typeof sqlite.deviceBelongsToOrg>) {
+  if (!postgresEnabled()) return sqlite.deviceBelongsToOrg(...args);
+  const store = await pg();
+  return store.deviceBelongsToOrg(...args);
 }
 
 export async function ownerSnapshot() {

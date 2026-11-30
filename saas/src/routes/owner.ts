@@ -1,6 +1,11 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { joinMedicalShop, ownerSnapshot, registerMedicalShop } from '../cloudStore';
+import {
+  joinMedicalShop,
+  ownerSnapshot,
+  provisionMedicalShop,
+  registerMedicalShop,
+} from '../cloudStore';
 
 export const ownerRouter = Router();
 
@@ -18,6 +23,24 @@ ownerRouter.get('/shops', (req, res) => {
   requirePlatformOwner(req, res, async () => {
     const snapshot = await ownerSnapshot();
     res.json({ ok: true, ...snapshot });
+  });
+});
+
+const provisionSchema = z.object({
+  name: z.string().min(1),
+  ownerName: z.string().optional(),
+  storeCode: z.string().optional(),
+});
+
+/** Application owner creates a medical shop org + shop code (no device yet). */
+ownerRouter.post('/provision-shop', (req, res) => {
+  requirePlatformOwner(req, res, async () => {
+    const parsed = provisionSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
+    }
+    const shop = await provisionMedicalShop(parsed.data);
+    res.json({ ok: true, ...shop });
   });
 });
 

@@ -17,6 +17,7 @@ type Store = {
   subscribed_until: string | null;
   credit_balance: number;
   login_username?: string | null;
+  shop_code?: string | null;
   notes: string;
 };
 
@@ -40,9 +41,12 @@ export default function PlatformStoresPage() {
   const [form, setForm] = useState(blank());
   const [editingId, setEditingId] = useState<number | null>(null);
   const [msg, setMsg] = useState('');
-  const [creds, setCreds] = useState<{ username: string; password: string; store?: string } | null>(
-    null
-  );
+  const [creds, setCreds] = useState<{
+    username: string;
+    password: string;
+    store?: string;
+    shopCode?: string;
+  } | null>(null);
 
   const load = async () => {
     setRows(await api<Store[]>('platform:stores:list'));
@@ -84,6 +88,8 @@ export default function PlatformStoresPage() {
       error?: string;
       login_username?: string;
       login_password?: string;
+      shop_code?: string;
+      cloud_error?: string;
     }>('platform:stores:create', payload);
     if (!res.ok) {
       setMsg(res.error || 'Save failed');
@@ -94,8 +100,13 @@ export default function PlatformStoresPage() {
         username: res.login_username,
         password: res.login_password,
         store: form.name,
+        shopCode: res.shop_code,
       });
-      setMsg(`Store created. Login ready for ${form.name}.`);
+      setMsg(
+        res.shop_code
+          ? `Store created. Give the medical owner login + shop code ${res.shop_code}.`
+          : `Store created. Login ready for ${form.name}.${res.cloud_error ? ` Cloud note: ${res.cloud_error}` : ''}`
+      );
     } else {
       setMsg('Store created');
     }
@@ -174,12 +185,12 @@ export default function PlatformStoresPage() {
 
       {creds && (
         <div className="card">
-          <h3>Store login — {creds.store || 'Pharmacy'}</h3>
+          <h3>Medical owner pack — {creds.store || 'Pharmacy'}</h3>
           <p className="muted">
-            Logout from Platform Owner, then sign in with these credentials on the login screen.
-            You will be asked to change the password on first login.
+            Give these details to the medical shop owner. On their desktop/phone they join with the
+            shop code so only this shop’s data syncs to their counters.
           </p>
-          <div className="grid grid-2" style={{ marginTop: '0.75rem' }}>
+          <div className="grid grid-3" style={{ marginTop: '0.75rem' }}>
             <div className="field">
               <label>Username</label>
               <input readOnly value={creds.username} />
@@ -187,6 +198,10 @@ export default function PlatformStoresPage() {
             <div className="field">
               <label>Temporary password</label>
               <input readOnly value={creds.password} />
+            </div>
+            <div className="field">
+              <label>Shop code (for counters)</label>
+              <input readOnly value={creds.shopCode || 'Pending — register shop on their device'} />
             </div>
           </div>
         </div>

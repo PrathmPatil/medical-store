@@ -88,9 +88,38 @@ async function rememberCounter(organizationId: string, deviceId: string, kind: s
   );
 }
 
+export async function deviceBelongsToOrg(organizationId: string, deviceId: string) {
+  const row = await pool.query(
+    `SELECT 1 FROM counters WHERE organization_id = $1 AND device_id = $2 LIMIT 1`,
+    [organizationId, deviceId]
+  );
+  return Boolean(row.rowCount);
+}
+
+export async function touchCounter(organizationId: string, deviceId: string) {
+  await pool.query(
+    `UPDATE counters SET last_seen = now() WHERE organization_id = $1 AND device_id = $2`,
+    [organizationId, deviceId]
+  );
+}
+
 export async function pushOperations(organizationId: string, deviceId: string, operations: PushOp[]) {
   const org = await pool.query(`SELECT id FROM organizations WHERE id = $1`, [organizationId]);
-  if (org.rowCount) await rememberCounter(organizationId, deviceId, 'counter');
+  if (!org.rowCount) {
+    return operations.map((op) => ({
+      operationId: op.operationId,
+      status: 'rejected',
+      reason: 'ORGANIZATION_NOT_FOUND',
+    }));
+  }
+  if (!(await deviceBelongsToOrg(organizationId, deviceId))) {
+    return operations.map((op) => ({
+      operationId: op.operationId,
+      status: 'rejected',
+      reason: 'DEVICE_NOT_IN_SHOP',
+    }));
+  }
+  await touchCounter(organizationId, deviceId);
   const results: Array<{ operationId: string; status: string; reason?: string | null; duplicate?: boolean }> = [];
 
   for (const op of operations) {
@@ -193,11 +222,10 @@ export async function syncStatus(organizationId: string) {
   };
 }
 
-export async function registerMedicalShop(input: {
+export async function provisionMedicalShop(input: {
   name: string;
-  deviceId: string;
-  kind?: string;
   ownerName?: string;
+  storeCode?: string;
 }) {
   const name = input.name.trim() || 'Medical shop';
   let code = shopCode();
@@ -211,8 +239,35 @@ export async function registerMedicalShop(input: {
     `INSERT INTO organizations (id, name, shop_code, owner_name) VALUES ($1, $2, $3, $4)`,
     [id, name, code, input.ownerName?.trim() || null]
   );
-  await rememberCounter(id, input.deviceId, input.kind || 'desktop', 'Medical owner');
-  return { organizationId: id, shopCode: code, name };
+  return {
+    organizationId: id,
+    shopCode: code,
+    name,
+    storeCode: input.storeCode?.trim() || null,
+  };
+}
+
+export async function registerMedicalShop(input: {
+  name: string;
+  deviceId: string;
+  kind?: string;
+  ownerName?: string;
+}) {
+  const provisioned = await provisionMedicalShop({
+    name: input.name,
+    ownerName: input.ownerName,
+  });
+  await rememberCounter(
+    provisioned.organizationId,
+    input.deviceId,
+    input.kind || 'desktop',
+    'Medical owner'
+  );
+  return {
+    organizationId: provisioned.organizationId,
+    shopCode: provisioned.shopCode,
+    name: provisioned.name,
+  };
 }
 
 export async function joinMedicalShop(input: {

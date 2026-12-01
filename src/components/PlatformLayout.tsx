@@ -34,7 +34,7 @@ export default function PlatformLayout() {
             +
           </div>
           <div>
-            <h1>MediCare Platform</h1>
+            <h1>PharmaCounter Platform</h1>
             <p>Business owner</p>
           </div>
         </div>

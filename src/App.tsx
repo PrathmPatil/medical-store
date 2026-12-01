@@ -182,6 +182,7 @@ export default function App() {
         <Route path="supplier-returns" element={<SupplierReturnsPage />} />
         <Route path="stocktake" element={<StocktakePage />} />
         <Route path="reports" element={<ReportsPage />} />
+        <Route path="settings" element={<SettingsPage />} />
       </Route>
 
       <Route
@@ -215,6 +216,7 @@ export default function App() {
         <Route index element={<DeliveryHomePage />} />
         <Route path="jobs" element={<DeliveriesPage />} />
         <Route path="chat" element={<ChatPage />} />
+        <Route path="settings" element={<SettingsPage />} />
       </Route>
 
       <Route

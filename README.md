@@ -9,7 +9,7 @@ npm install
 npm run electron:dev
 ```
 
-**Default login:** `admin` / `admin123`
+**Platform owner login:** `owner` / `owner123` (change on first use). Shop staff are created by the owner — not seeded.
 
 ## Share the app (other PCs)
 

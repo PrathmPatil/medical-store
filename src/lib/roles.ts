@@ -64,3 +64,23 @@ export function canViewReports(role?: string) {
 export function canManageSettings(role?: string) {
   return normalizeRole(role || '') === 'admin';
 }
+
+/** Shop counters and delivery can open device settings to join a shop code. */
+export function canAccessDeviceSettings(role?: string) {
+  const r = normalizeRole(role || '');
+  return (
+    r === 'admin' ||
+    r === 'shop' ||
+    r === 'delivery' ||
+    r === 'pharmacist' ||
+    r === 'inventory' ||
+    r === 'accountant'
+  );
+}
+
+export function settingsPathForRole(role?: string) {
+  const portal = portalForRole(role || '');
+  if (portal === 'shop') return '/shop/settings';
+  if (portal === 'delivery') return '/delivery/settings';
+  return '/settings';
+}

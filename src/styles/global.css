@@ -175,6 +175,22 @@ h4 {
   flex-shrink: 0;
 }
 
+.shop-code-box {
+  border: 1px solid var(--border, #d7e5df);
+  background: #f3faf7;
+  border-radius: 12px;
+  padding: 0.85rem 1rem;
+  margin: 0.75rem 0 1rem;
+}
+
+.shop-code-value {
+  font-size: 1.75rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--brand, #0b6b5c);
+  margin-top: 0.2rem;
+}
+
 .brand h1 {
   font-size: var(--text-body-sm);
   font-weight: var(--weight-semibold);

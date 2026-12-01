@@ -10,7 +10,7 @@ import {
 export const ownerRouter = Router();
 
 function requirePlatformOwner(req: { header: (name: string) => string | undefined }, res: { status: (code: number) => { json: (body: unknown) => void } }, next: () => void) {
-  const expected = (process.env.PLATFORM_OWNER_KEY || 'msm_owner_c4e91b27a6d0f853').trim();
+  const expected = (process.env.PLATFORM_OWNER_KEY || '').trim();
   const got = (req.header('x-platform-key') || '').trim();
   if (!expected || got !== expected) {
     res.status(401).json({ error: 'PLATFORM_OWNER_REQUIRED' });
@@ -51,13 +51,15 @@ const registerSchema = z.object({
   ownerName: z.string().optional(),
 });
 
-ownerRouter.post('/register-shop', async (req, res) => {
-  const parsed = registerSchema.safeParse(req.body);
-  if (!parsed.success) {
-    return res.status(400).json({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
-  }
-  const shop = await registerMedicalShop(parsed.data);
-  res.json({ ok: true, ...shop });
+ownerRouter.post('/register-shop', (req, res) => {
+  requirePlatformOwner(req, res, async () => {
+    const parsed = registerSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
+    }
+    const shop = await registerMedicalShop(parsed.data);
+    res.json({ ok: true, ...shop });
+  });
 });
 
 const joinSchema = z.object({

@@ -129,10 +129,10 @@ export default function PlatformStoresPage() {
     }
     setCreds({
       username: res.username || '',
-      password: res.password || 'store1234',
+      password: res.password || '',
       store: s.name,
     });
-    setMsg(`Login created for ${s.name}`);
+    setMsg(`Login created for ${s.name} — share the one-time password; user must change it.`);
     load();
   };
 
@@ -142,17 +142,17 @@ export default function PlatformStoresPage() {
       error?: string;
       username?: string;
       password?: string;
-    }>('platform:stores:resetPassword', s.id, 'store1234');
+    }>('platform:stores:resetPassword', s.id);
     if (!res.ok) {
       setMsg(res.error || 'Reset failed');
       return;
     }
     setCreds({
       username: res.username || s.login_username || '',
-      password: res.password || 'store1234',
+      password: res.password || '',
       store: s.name,
     });
-    setMsg(`Password reset for ${s.name}`);
+    setMsg(`Password reset for ${s.name} — share the one-time password only once.`);
   };
 
   const edit = (s: Store) => {

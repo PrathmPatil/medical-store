@@ -20,6 +20,7 @@ type AuthContextValue = {
   ) => Promise<{
     ok: boolean;
     error?: string;
+    warning?: string | null;
     must_change_password?: boolean;
     role?: AppRole;
   }>;
@@ -48,7 +49,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const login = async (username: string, password: string) => {
-    const res = await api<{ ok: boolean; error?: string; user?: User }>('auth:login', {
+    const res = await api<{
+      ok: boolean;
+      error?: string;
+      warning?: string | null;
+      user?: User;
+    }>('auth:login', {
       username,
       password,
     });
@@ -65,7 +71,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         role: next.role,
       };
     }
-    return { ok: false, error: res.error || 'Login failed' };
+    return {
+      ok: false,
+      error: res.error || 'Login failed',
+      warning: res.warning || null,
+    };
   };
 
   const logout = async () => {

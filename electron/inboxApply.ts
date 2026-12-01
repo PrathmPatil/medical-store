@@ -1,4 +1,5 @@
-import { getLocalDb } from './db';
+import { getCatalogDb, getLocalDb } from './db';
+import { getActiveStoreId } from './storeContext';
 
 type Outcome = 'applied' | 'pending' | 'skipped';
 type Db = ReturnType<typeof getLocalDb>;
@@ -177,9 +178,236 @@ function applySaleVoid(db: Db, payload: Row): Outcome {
   return 'applied';
 }
 
+function applyUserUpsert(_shopDb: Db, payload: Row): Outcome {
+  const username = String(payload.username || '')
+    .trim()
+    .toLowerCase();
+  const passwordHash = String(payload.password_hash || '');
+  const role = String(payload.role || 'shop');
+  if (!username || !passwordHash || role === 'platform_owner') return 'skipped';
+
+  const catalog = getCatalogDb();
+  let supplierId: number | null = null;
+  const supplierName = payload.supplier_name ? String(payload.supplier_name).trim() : '';
+  if (supplierName) {
+    try {
+      const shop = getLocalDb();
+      const existing = shop
+        .prepare(`SELECT id FROM suppliers WHERE lower(trim(name)) = lower(trim(?)) LIMIT 1`)
+        .get(supplierName) as { id: number } | undefined;
+      if (existing) supplierId = existing.id;
+    } catch {
+      supplierId = null;
+    }
+  }
+
+  try {
+    const row = catalog
+      .prepare(`SELECT id FROM users WHERE lower(username) = lower(?)`)
+      .get(username) as { id: number } | undefined;
+    const fullName = String(payload.full_name || username);
+    const active = payload.active === 0 ? 0 : 1;
+    const mustChange = payload.must_change_password ? 1 : 0;
+    const storeId = getActiveStoreId();
+    if (row) {
+      catalog
+        .prepare(
+          `UPDATE users SET password_hash = ?, full_name = ?, role = ?, active = ?,
+           must_change_password = ?, supplier_id = ? WHERE id = ?`
+        )
+        .run(passwordHash, fullName, role, active, mustChange, supplierId, row.id);
+    } else {
+      const cols = catalog.prepare(`PRAGMA table_info(users)`).all() as { name: string }[];
+      const hasStoreId = cols.some((c) => c.name === 'store_id');
+      if (hasStoreId) {
+        catalog
+          .prepare(
+            `INSERT INTO users (username, password_hash, full_name, role, supplier_id, must_change_password, active, store_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(username, passwordHash, fullName, role, supplierId, mustChange, active, storeId);
+      } else {
+        catalog
+          .prepare(
+            `INSERT INTO users (username, password_hash, full_name, role, supplier_id, must_change_password, active)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(username, passwordHash, fullName, role, supplierId, mustChange, active);
+      }
+    }
+    return 'applied';
+  } catch {
+    return 'skipped';
+  }
+}
+
+function applySupplierUpsert(db: Db, payload: Row): Outcome {
+  const name = String(payload.name || '').trim();
+  if (!name) return 'skipped';
+  const existing = db
+    .prepare(`SELECT id FROM suppliers WHERE lower(trim(name)) = lower(trim(?)) LIMIT 1`)
+    .get(name) as { id: number } | undefined;
+  const phone = String(payload.phone || '');
+  const email = String(payload.email || '');
+  const gstin = String(payload.gstin || '');
+  const address = String(payload.address || '');
+  if (existing) {
+    db.prepare(`UPDATE suppliers SET phone = ?, email = ?, gstin = ?, address = ? WHERE id = ?`).run(
+      phone,
+      email,
+      gstin,
+      address,
+      existing.id
+    );
+  } else {
+    db.prepare(`INSERT INTO suppliers (name, phone, email, gstin, address) VALUES (?, ?, ?, ?, ?)`).run(
+      name,
+      phone,
+      email,
+      gstin,
+      address
+    );
+  }
+  return 'applied';
+}
+
+function applyMedicineUpsert(db: Db, payload: Row): Outcome {
+  const name = String(payload.name || '').trim();
+  if (!name) return 'skipped';
+  const existing = db
+    .prepare(`SELECT id FROM medicines WHERE lower(trim(name)) = lower(trim(?)) LIMIT 1`)
+    .get(name) as { id: number } | undefined;
+  const fields = {
+    generic_name: String(payload.generic_name || ''),
+    manufacturer: String(payload.manufacturer || ''),
+    category: String(payload.category || ''),
+    hsn: String(payload.hsn || ''),
+    barcode: String(payload.barcode || ''),
+    unit: String(payload.unit || 'strip'),
+    reorder_level: Number(payload.reorder_level) || 0,
+    active: payload.active === 0 ? 0 : 1,
+  };
+  if (existing) {
+    db.prepare(
+      `UPDATE medicines SET generic_name = ?, manufacturer = ?, category = ?, hsn = ?, barcode = ?,
+       unit = ?, reorder_level = ?, active = ? WHERE id = ?`
+    ).run(
+      fields.generic_name,
+      fields.manufacturer,
+      fields.category,
+      fields.hsn,
+      fields.barcode,
+      fields.unit,
+      fields.reorder_level,
+      fields.active,
+      existing.id
+    );
+  } else {
+    db.prepare(
+      `INSERT INTO medicines
+         (name, generic_name, manufacturer, category, hsn, barcode, unit, reorder_level, active)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      name,
+      fields.generic_name,
+      fields.manufacturer,
+      fields.category,
+      fields.hsn,
+      fields.barcode,
+      fields.unit,
+      fields.reorder_level,
+      fields.active
+    );
+  }
+  return 'applied';
+}
+
+function applyCustomerUpsert(db: Db, payload: Row): Outcome {
+  const name = String(payload.name || '').trim();
+  if (!name) return 'skipped';
+  const phone = payload.phone ? String(payload.phone) : null;
+  const existing = phone
+    ? (db
+        .prepare(
+          `SELECT id FROM customers WHERE lower(trim(name)) = lower(trim(?)) AND ifnull(phone,'') = ? LIMIT 1`
+        )
+        .get(name, phone) as { id: number } | undefined)
+    : (db
+        .prepare(`SELECT id FROM customers WHERE lower(trim(name)) = lower(trim(?)) LIMIT 1`)
+        .get(name) as { id: number } | undefined);
+  const email = String(payload.email || '');
+  const address = String(payload.address || '');
+  if (existing) {
+    db.prepare(`UPDATE customers SET phone = ?, email = ?, address = ? WHERE id = ?`).run(
+      phone,
+      email,
+      address,
+      existing.id
+    );
+  } else {
+    db.prepare(`INSERT INTO customers (name, phone, email, address) VALUES (?, ?, ?, ?)`).run(
+      name,
+      phone,
+      email,
+      address
+    );
+  }
+  return 'applied';
+}
+
+function applyBatchUpsert(db: Db, payload: Row): Outcome {
+  const batchNo = String(payload.batch_no || '').trim();
+  const medicineName = String(payload.medicine_name || '').trim();
+  if (!batchNo || !medicineName) return 'skipped';
+  let medicine = db
+    .prepare(`SELECT id FROM medicines WHERE lower(trim(name)) = lower(trim(?)) LIMIT 1`)
+    .get(medicineName) as { id: number } | undefined;
+  if (!medicine) {
+    const info = db.prepare(`INSERT INTO medicines (name, active) VALUES (?, 1)`).run(medicineName);
+    medicine = { id: Number(info.lastInsertRowid) };
+  }
+  let supplierId: number | null = null;
+  const supplierName = payload.supplier_name ? String(payload.supplier_name).trim() : '';
+  if (supplierName) {
+    const s = db
+      .prepare(`SELECT id FROM suppliers WHERE lower(trim(name)) = lower(trim(?)) LIMIT 1`)
+      .get(supplierName) as { id: number } | undefined;
+    if (s) supplierId = s.id;
+    else {
+      const info = db.prepare(`INSERT INTO suppliers (name) VALUES (?)`).run(supplierName);
+      supplierId = Number(info.lastInsertRowid);
+    }
+  }
+  const existing = db
+    .prepare(
+      `SELECT id FROM batches WHERE medicine_id = ? AND lower(trim(batch_no)) = lower(trim(?)) LIMIT 1`
+    )
+    .get(medicine.id, batchNo) as { id: number } | undefined;
+  const expiry = payload.expiry_date ? String(payload.expiry_date) : new Date().toISOString().slice(0, 10);
+  const mrp = Number(payload.mrp) || 0;
+  const rate = Number(payload.purchase_price ?? payload.purchase_rate) || 0;
+  const qty = Number(payload.qty) || 0;
+  if (existing) {
+    db.prepare(
+      `UPDATE batches SET expiry_date = ?, mrp = ?, purchase_price = ?, qty = ?, supplier_id = ? WHERE id = ?`
+    ).run(expiry, mrp, rate, qty, supplierId, existing.id);
+  } else {
+    db.prepare(
+      `INSERT INTO batches (medicine_id, batch_no, expiry_date, mrp, purchase_price, qty, supplier_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).run(medicine.id, batchNo, expiry, mrp, rate, qty, supplierId);
+  }
+  return 'applied';
+}
+
 function applyChange(db: Db, changeType: string, payload: Row): Outcome {
   if (changeType === 'sale.create') return applySaleCreate(db, payload);
   if (changeType === 'sale.void') return applySaleVoid(db, payload);
+  if (changeType === 'user.upsert') return applyUserUpsert(db, payload);
+  if (changeType === 'supplier.upsert') return applySupplierUpsert(db, payload);
+  if (changeType === 'medicine.upsert') return applyMedicineUpsert(db, payload);
+  if (changeType === 'customer.upsert') return applyCustomerUpsert(db, payload);
+  if (changeType === 'batch.upsert') return applyBatchUpsert(db, payload);
   return 'skipped';
 }
 

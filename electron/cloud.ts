@@ -8,6 +8,7 @@ import { BrowserWindow, net } from 'electron';
 import { CENTRAL_API_URL, SYNC_API_TOKEN } from './central';
 import { getLocalDb } from './db';
 import { applyPendingInbox } from './inboxApply';
+import { enqueueShopDirectoryForSync } from './syncDirectory';
 
 export type SyncOperationType =
   | 'sale.create'
@@ -17,7 +18,12 @@ export type SyncOperationType =
   | 'return.create'
   | 'delivery.event'
   | 'chat.send'
-  | 'audit.backup';
+  | 'audit.backup'
+  | 'user.upsert'
+  | 'medicine.upsert'
+  | 'customer.upsert'
+  | 'supplier.upsert'
+  | 'batch.upsert';
 
 export type ConnectivityMode = 'offline' | 'online' | 'syncing' | 'local_only';
 
@@ -417,6 +423,7 @@ export async function runOnlineSyncCycle(reason = 'reconnect') {
   syncInFlight = true;
   broadcastRuntime();
   try {
+    enqueueShopDirectoryForSync();
     enqueueAuditBackupBatch();
     const push = await pushOutboxToCloud();
     if (!push.ok) {
@@ -561,6 +568,8 @@ async function bindShop(path: string, body: Record<string, unknown>) {
     )
     .run(json.organizationId, json.shopCode, json.name || 'Medical shop', CENTRAL_API_URL);
   ensureDeviceId();
+  enqueueShopDirectoryForSync();
+  void runOnlineSyncCycle('joined_shop');
   return { ok: true as const, organizationId: json.organizationId, shopCode: json.shopCode, name: json.name };
 }
 

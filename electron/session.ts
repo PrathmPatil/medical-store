@@ -16,6 +16,10 @@ export type SessionUser = {
   full_name: string;
   supplier_id?: number | null;
   must_change_password?: boolean;
+  /** Platform store id when this login belongs to a medical shop. */
+  store_id?: number | null;
+  shop_code?: string | null;
+  store_name?: string | null;
 };
 
 let currentUser: SessionUser | null = null;
@@ -49,6 +53,31 @@ export function recordLoginFailure(username: string) {
 
 export function clearLoginFailures(username: string) {
   loginAttempts.delete(username.trim().toLowerCase());
+}
+
+/** Attempt stats for UI warnings (near / at lockout). */
+export function getLoginAttemptInfo(username: string): {
+  fails: number;
+  locked: boolean;
+  remainingBeforeLock: number;
+  warning: string | null;
+} {
+  const key = username.trim().toLowerCase();
+  const row = loginAttempts.get(key);
+  const fails = row?.fails || 0;
+  const locked = !!(row && row.lockedUntil > Date.now());
+  const remainingBeforeLock = Math.max(0, 5 - fails);
+  let warning: string | null = null;
+  if (locked) {
+    const secs = Math.ceil(((row?.lockedUntil || 0) - Date.now()) / 1000);
+    warning = `Too many failed attempts. Try again in ${secs}s.`;
+  } else if (fails >= 3) {
+    warning =
+      remainingBeforeLock === 1
+        ? 'Warning: 1 attempt left before login is temporarily locked.'
+        : `Warning: ${remainingBeforeLock} attempts left before login is temporarily locked.`;
+  }
+  return { fails, locked, remainingBeforeLock, warning };
 }
 
 export function normalizeRole(role: string): AppRole {
@@ -145,6 +174,21 @@ export function requireDelivery() {
   if (user.role !== 'delivery' && user.role !== 'admin') {
     throw new Error('Delivery access required');
   }
+  return user;
+}
+
+/** Medical owner, counters, and delivery can join shop / sync on their device. */
+export function requireDeviceSettings() {
+  const user = requireAuth();
+  const ok = [
+    'admin',
+    'shop',
+    'delivery',
+    'pharmacist',
+    'inventory',
+    'accountant',
+  ].includes(user.role);
+  if (!ok) throw new Error('Device settings access required');
   return user;
 }
 

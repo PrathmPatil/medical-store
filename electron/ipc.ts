@@ -1,7 +1,15 @@
 import { ipcMain, BrowserWindow, dialog, shell } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
-import { getDb, getServiceDb, syncUsersToService } from './db';
+import {
+  activateStoreDatabase,
+  clearStoreDatabase,
+  getCatalogDb,
+  getDb,
+  getServiceDb,
+  resolveStoreIdForUser,
+  syncUsersToService,
+} from './db';
 import { CENTRAL_API_URL, PLATFORM_OWNER_KEY } from './central';
 import {
   decryptSecret,
@@ -14,6 +22,20 @@ import {
 } from './crypto';
 
 const SECRET_SETTING_KEYS = new Set(['ocr_api_key']);
+
+function queueUserSync(userId: number | bigint) {
+  try {
+    const row = getCatalogDb()
+      .prepare(
+        `SELECT username, password_hash, full_name, role, active, must_change_password, supplier_id
+         FROM users WHERE id = ?`
+      )
+      .get(userId) as Parameters<typeof enqueueUserRecord>[0] | undefined;
+    if (row) enqueueUserRecord(row);
+  } catch {
+    /* sync optional */
+  }
+}
 
 function migratePlaintextSecrets() {
   const db = getDb();
@@ -29,6 +51,7 @@ function migratePlaintextSecrets() {
     }
   });
 }
+import { enqueueUserRecord } from './syncDirectory';
 import {
   enqueueSyncOperation,
   getLocalTenant,
@@ -52,10 +75,12 @@ import {
   requirePlatformOwner,
   requireShopStaff,
   requireDelivery,
+  requireDeviceSettings,
   requirePurchaseAccess,
   requireAccountant,
   normalizeRole,
   checkLoginBackoff,
+  getLoginAttemptInfo,
   recordLoginFailure,
   clearLoginFailures,
 } from './session';
@@ -189,24 +214,56 @@ export function registerIpcHandlers() {
   ipcMain.handle('auth:login', (_e, payload: { username: string; password: string }) => {
     const username = String(payload?.username || '').trim();
     const backoff = checkLoginBackoff(username);
-    if (backoff) return { ok: false, error: backoff };
+    if (backoff) {
+      const info = getLoginAttemptInfo(username);
+      return { ok: false, error: backoff, warning: info.warning, attempts: info.fails };
+    }
 
-    const user = getDb()
+    const user = getCatalogDb()
       .prepare('SELECT * FROM users WHERE username = ? AND active = 1')
       .get(username) as Dict | undefined;
     if (!user || !verifyPassword(String(payload?.password || ''), String(user.password_hash))) {
       if (username) recordLoginFailure(username);
-      return { ok: false, error: 'Invalid username or password' };
+      const info = getLoginAttemptInfo(username);
+      return {
+        ok: false,
+        error: info.locked
+          ? info.warning || 'Too many failed attempts'
+          : 'Invalid username or password',
+        warning: info.warning,
+        attempts: info.fails,
+      };
     }
     clearLoginFailures(username);
     const mustChange = Boolean(user.must_change_password);
+    const role = normalizeRole(String(user.role));
+    const storeId = resolveStoreIdForUser(Number(user.id));
+
+    clearStoreDatabase();
+    let storeName: string | null = null;
+    let shopCode: string | null = null;
+    if (storeId != null) {
+      activateStoreDatabase(storeId);
+      const store = getCatalogDb()
+        .prepare(`SELECT name, shop_code FROM platform_stores WHERE id = ?`)
+        .get(storeId) as { name?: string; shop_code?: string } | undefined;
+      storeName = store?.name || null;
+      shopCode = store?.shop_code || null;
+    } else if (['admin', 'shop', 'pharmacist', 'inventory', 'accountant'].includes(role) && role !== 'platform_owner') {
+      // Unlinked shop staff must not see another shop's data — keep hub business tables empty.
+      clearStoreDatabase();
+    }
+
     const session = {
       id: Number(user.id),
       username: String(user.username),
-      role: normalizeRole(String(user.role)),
+      role,
       full_name: String(user.full_name),
       supplier_id: user.supplier_id != null ? Number(user.supplier_id) : null,
       must_change_password: mustChange,
+      store_id: storeId,
+      store_name: storeName,
+      shop_code: shopCode,
     };
     setSession({
       id: session.id,
@@ -215,6 +272,9 @@ export function registerIpcHandlers() {
       full_name: session.full_name,
       supplier_id: session.supplier_id,
       must_change_password: mustChange,
+      store_id: storeId,
+      store_name: storeName,
+      shop_code: shopCode,
     });
     return { ok: true, user: session };
   });
@@ -228,13 +288,14 @@ export function registerIpcHandlers() {
     if (next === String(payload?.current || '')) {
       return { ok: false, error: 'New password must be different' };
     }
-    const user = getDb().prepare('SELECT * FROM users WHERE id = ?').get(session.id) as Dict;
+    const user = getCatalogDb().prepare('SELECT * FROM users WHERE id = ?').get(session.id) as Dict;
     if (!verifyPassword(String(payload?.current || ''), String(user.password_hash))) {
       return { ok: false, error: 'Current password is incorrect' };
     }
-    getDb()
+    getCatalogDb()
       .prepare('UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?')
       .run(hashPassword(next), session.id);
+    queueUserSync(session.id);
     setSession({
       ...session,
       must_change_password: false,
@@ -279,13 +340,24 @@ export function registerIpcHandlers() {
 
   // ── Users ─────────────────────────────────────────────
   ipcMain.handle('users:list', () => {
-    requireAdmin();
-    return getDb()
+    const session = requireAdmin();
+    const storeId = session.store_id ?? null;
+    if (storeId != null) {
+      return getCatalogDb()
+        .prepare(
+          `SELECT u.id, u.username, u.full_name, u.role, u.active, u.must_change_password, u.supplier_id, u.created_at,
+                  NULL as supplier_name
+           FROM users u
+           WHERE u.store_id = ?
+           ORDER BY u.id`
+        )
+        .all(storeId);
+    }
+    return getCatalogDb()
       .prepare(
         `SELECT u.id, u.username, u.full_name, u.role, u.active, u.must_change_password, u.supplier_id, u.created_at,
-                s.name as supplier_name
+                NULL as supplier_name
          FROM users u
-         LEFT JOIN suppliers s ON s.id = u.supplier_id
          ORDER BY u.id`
       )
       .all();
@@ -303,7 +375,7 @@ export function registerIpcHandlers() {
         supplier_id?: number | null;
       }
     ) => {
-      requireAdmin();
+      const session = requireAdmin();
       if (!payload.password || String(payload.password).length < 8) {
         return { ok: false, error: 'Password must be at least 8 characters' };
       }
@@ -314,20 +386,23 @@ export function registerIpcHandlers() {
         return { ok: false, error: 'Supplier users must be linked to a supplier' };
       }
       const role = payload.role === 'cashier' ? 'shop' : payload.role;
+      const storeId = session.store_id ?? null;
       try {
-        const info = getDb()
+        const info = getCatalogDb()
           .prepare(
-            `INSERT INTO users (username, password_hash, full_name, role, supplier_id, must_change_password)
-             VALUES (?, ?, ?, ?, ?, 1)`
+            `INSERT INTO users (username, password_hash, full_name, role, supplier_id, must_change_password, store_id)
+             VALUES (?, ?, ?, ?, ?, 1, ?)`
           )
           .run(
             payload.username,
             hashPassword(payload.password),
             payload.full_name,
             role,
-            role === 'supplier' ? payload.supplier_id : null
+            role === 'supplier' ? payload.supplier_id : null,
+            storeId
           );
         syncUsersToService();
+        queueUserSync(info.lastInsertRowid);
         return { ok: true, id: info.lastInsertRowid };
       } catch {
         return { ok: false, error: 'Username already exists' };
@@ -358,7 +433,7 @@ export function registerIpcHandlers() {
       const role = payload.role === 'cashier' ? 'shop' : payload.role;
       const supplierId = role === 'supplier' ? payload.supplier_id : null;
       if (payload.password) {
-        getDb()
+        getCatalogDb()
           .prepare(
             `UPDATE users SET full_name = ?, role = ?, active = ?, supplier_id = ?,
              password_hash = ?, must_change_password = 0 WHERE id = ?`
@@ -372,13 +447,14 @@ export function registerIpcHandlers() {
             payload.id
           );
       } else {
-        getDb()
+        getCatalogDb()
           .prepare(
             'UPDATE users SET full_name = ?, role = ?, active = ?, supplier_id = ? WHERE id = ?'
           )
           .run(payload.full_name, role, payload.active, supplierId, payload.id);
       }
       syncUsersToService();
+      queueUserSync(payload.id);
       return { ok: true };
     }
   );
@@ -944,6 +1020,31 @@ export function registerIpcHandlers() {
     return getDb().prepare('SELECT * FROM customers ORDER BY name').all();
   });
 
+  /** DPDP erasure: anonymise personal fields; keep sale rows for tax/audit. */
+  ipcMain.handle('privacy:anonymizeCustomer', (_e, id: number) => {
+    const user = requireAdmin();
+    const row = getDb().prepare('SELECT id FROM customers WHERE id = ?').get(id);
+    if (!row) return { ok: false, error: 'Customer not found' };
+    getDb()
+      .prepare(
+        `UPDATE customers SET name = ?, phone = NULL, email = NULL, address = NULL WHERE id = ?`
+      )
+      .run(`Erased customer #${id}`, id);
+    writeAudit('privacy.anonymizeCustomer', 'customer', id, `by ${user.username}`);
+    return { ok: true };
+  });
+
+  ipcMain.handle('privacy:exportCustomers', () => {
+    const user = requireAdmin();
+    const customers = getDb()
+      .prepare(
+        `SELECT id, name, phone, email, address, created_at, credit_limit, loyalty_points FROM customers ORDER BY id`
+      )
+      .all();
+    writeAudit('privacy.exportCustomers', 'customers', null, `count=${customers.length} by ${user.username}`);
+    return { exported_at: new Date().toISOString(), customers };
+  });
+
   ipcMain.handle('customers:create', (_e, payload: Dict) => {
     requireShopStaff();
     const info = getDb()
@@ -1392,8 +1493,60 @@ export function registerIpcHandlers() {
     requireAuth();
     return getDb()
       .prepare(
-        `SELECT m.*, COALESCE(SUM(b.qty),0) as stock
-         FROM medicines m LEFT JOIN batches b ON b.medicine_id = m.id
+        `SELECT m.id, m.name, m.unit, m.reorder_level, m.active,
+                COALESCE(SUM(b.qty),0) as stock,
+                CASE
+                  WHEN m.reorder_level - COALESCE(SUM(b.qty),0) > 0
+                  THEN m.reorder_level - COALESCE(SUM(b.qty),0)
+                  ELSE 1
+                END as suggest_qty,
+                (
+                  SELECT pi.purchase_price
+                  FROM purchase_items pi
+                  JOIN purchases p ON p.id = pi.purchase_id
+                  WHERE pi.medicine_id = m.id
+                  ORDER BY p.id DESC LIMIT 1
+                ) as last_purchase_price,
+                (
+                  SELECT pi.mrp
+                  FROM purchase_items pi
+                  JOIN purchases p ON p.id = pi.purchase_id
+                  WHERE pi.medicine_id = m.id
+                  ORDER BY p.id DESC LIMIT 1
+                ) as last_mrp,
+                (
+                  SELECT p.supplier_id
+                  FROM purchase_items pi
+                  JOIN purchases p ON p.id = pi.purchase_id
+                  WHERE pi.medicine_id = m.id
+                  ORDER BY p.id DESC LIMIT 1
+                ) as last_supplier_id,
+                (
+                  SELECT s.name
+                  FROM purchase_items pi
+                  JOIN purchases p ON p.id = pi.purchase_id
+                  JOIN suppliers s ON s.id = p.supplier_id
+                  WHERE pi.medicine_id = m.id
+                  ORDER BY p.id DESC LIMIT 1
+                ) as last_supplier_name,
+                (
+                  SELECT s.phone
+                  FROM purchase_items pi
+                  JOIN purchases p ON p.id = pi.purchase_id
+                  JOIN suppliers s ON s.id = p.supplier_id
+                  WHERE pi.medicine_id = m.id
+                  ORDER BY p.id DESC LIMIT 1
+                ) as last_supplier_phone,
+                (
+                  SELECT s.email
+                  FROM purchase_items pi
+                  JOIN purchases p ON p.id = pi.purchase_id
+                  JOIN suppliers s ON s.id = p.supplier_id
+                  WHERE pi.medicine_id = m.id
+                  ORDER BY p.id DESC LIMIT 1
+                ) as last_supplier_email
+         FROM medicines m
+         LEFT JOIN batches b ON b.medicine_id = m.id
          WHERE m.active = 1
          GROUP BY m.id
          HAVING stock <= m.reorder_level
@@ -2407,12 +2560,13 @@ export function registerIpcHandlers() {
     if (!payload.password || payload.password.length < 8) {
       return { ok: false, error: 'Password must be at least 8 characters' };
     }
-    getDb()
+    getCatalogDb()
       .prepare(
         `UPDATE users SET password_hash = ?, must_change_password = 1 WHERE id = ?`
       )
       .run(hashPassword(payload.password), payload.id);
     writeAudit('user.resetPassword', 'user', payload.id);
+    queueUserSync(payload.id);
     return { ok: true };
   });
 
@@ -3004,7 +3158,7 @@ export function registerIpcHandlers() {
   });
 
   ipcMain.handle('cloud:syncNow', async () => {
-    requireAdmin();
+    requireDeviceSettings();
     try {
       return await runOnlineSyncCycle('manual');
     } catch (err) {
@@ -3018,7 +3172,7 @@ export function registerIpcHandlers() {
       _e,
       payload: { sync_enabled?: boolean; api_base_url?: string; cloud_organization_id?: string }
     ) => {
-      requireAdmin();
+      requireDeviceSettings();
       const tenant = updateCloudSettings(payload);
       writeAudit('cloud.settings', 'local_tenant', 1, JSON.stringify(payload));
       return { ok: true, tenant, runtime: getRuntimeStatus() };
@@ -3026,7 +3180,7 @@ export function registerIpcHandlers() {
   );
 
   ipcMain.handle('cloud:pushNow', async () => {
-    requireAdmin();
+    requireDeviceSettings();
     try {
       return await runOnlineSyncCycle('manual_push');
     } catch (err) {
@@ -3035,7 +3189,7 @@ export function registerIpcHandlers() {
   });
 
   ipcMain.handle('cloud:pullNow', async () => {
-    requireAdmin();
+    requireDeviceSettings();
     try {
       return await pullFromCloud();
     } catch (err) {
@@ -3044,7 +3198,7 @@ export function registerIpcHandlers() {
   });
 
   ipcMain.handle('cloud:listOutbox', () => {
-    requireAdmin();
+    requireDeviceSettings();
     return listPendingOutbox(100);
   });
 
@@ -3530,7 +3684,7 @@ export function registerIpcHandlers() {
     'platform:stores:resetPassword',
     (_e, storeId: number, password?: string) => {
       requirePlatformOwner();
-      return resetStoreLoginPassword(storeId, password || 'store1234');
+      return resetStoreLoginPassword(storeId, password);
     }
   );
   ipcMain.handle('platform:recharges:list', (_e, storeId?: number) => {

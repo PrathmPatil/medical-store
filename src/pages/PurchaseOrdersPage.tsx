@@ -9,7 +9,23 @@ type PO = {
   expected_date?: string;
 };
 type Supplier = { id: number; name: string };
-type Med = { id: number; name: string };
+type Med = {
+  id: number;
+  name: string;
+  stock?: number;
+  reorder_level?: number;
+  unit?: string;
+};
+type Low = {
+  id: number;
+  name: string;
+  stock: number;
+  reorder_level: number;
+  suggest_qty?: number;
+  last_purchase_price?: number | null;
+  last_mrp?: number | null;
+  unit?: string;
+};
 type Line = {
   id: number;
   medicine_id: number;
@@ -26,8 +42,13 @@ export default function PurchaseOrdersPage() {
   const [rows, setRows] = useState<PO[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [meds, setMeds] = useState<Med[]>([]);
+  const [low, setLow] = useState<Low[]>([]);
   const [supplierId, setSupplierId] = useState(0);
   const [lines, setLines] = useState([blankLine()]);
+  const [msg, setMsg] = useState('');
+  const [newMedName, setNewMedName] = useState('');
+  const [newMedUnit, setNewMedUnit] = useState('strip');
+  const [newMedReorder, setNewMedReorder] = useState(10);
   const [active, setActive] = useState<{ po: PO; lines: Line[] } | null>(null);
   const [recv, setRecv] = useState<
     Record<number, { qty_receive: number; batch_no: string; expiry_date: string }>
@@ -37,6 +58,11 @@ export default function PurchaseOrdersPage() {
     setRows(await api<PO[]>('purchaseOrders:list'));
     setSuppliers(await api<Supplier[]>('suppliers:list'));
     setMeds(await api<Med[]>('medicines:list'));
+    try {
+      setLow(await api<Low[]>('alerts:lowStock'));
+    } catch {
+      setLow([]);
+    }
   };
 
   useEffect(() => {
@@ -47,19 +73,95 @@ export default function PurchaseOrdersPage() {
     setLines((prev) => prev.map((row, idx) => (idx === i ? { ...row, ...patch } : row)));
   };
 
+  const addMedicineLine = (medicineId: number, qty = 1, purchasePrice = 0, mrp = 0) => {
+    if (!medicineId) return;
+    setLines((prev) => {
+      const existing = prev.findIndex((row) => row.medicine_id === medicineId);
+      if (existing >= 0) {
+        return prev.map((row, idx) =>
+          idx === existing
+            ? {
+                ...row,
+                qty_ordered: Math.max(1, Number(row.qty_ordered) + qty),
+                purchase_price: purchasePrice || row.purchase_price,
+                mrp: mrp || row.mrp,
+              }
+            : row
+        );
+      }
+      const empty = prev.findIndex((row) => !row.medicine_id);
+      const nextLine = {
+        medicine_id: medicineId,
+        qty_ordered: Math.max(1, qty),
+        purchase_price: purchasePrice,
+        mrp,
+      };
+      if (empty >= 0) {
+        return prev.map((row, idx) => (idx === empty ? nextLine : row));
+      }
+      return [...prev, nextLine];
+    });
+  };
+
+  const addLowStock = () => {
+    if (!low.length) {
+      setMsg('No low-stock medicines to add');
+      return;
+    }
+    for (const row of low) {
+      addMedicineLine(
+        row.id,
+        Math.max(1, Number(row.suggest_qty) || 1),
+        Number(row.last_purchase_price) || 0,
+        Number(row.last_mrp) || 0
+      );
+    }
+    setMsg(`Added ${low.length} low-stock medicine(s) to this PO`);
+  };
+
+  const createNewMedicine = async () => {
+    const name = newMedName.trim();
+    if (!name) {
+      setMsg('Enter a medicine name');
+      return;
+    }
+    const res = await api<{ ok: boolean; id?: number; error?: string }>('medicines:create', {
+      name,
+      unit: newMedUnit.trim() || 'strip',
+      reorder_level: Number(newMedReorder) || 10,
+    });
+    if (!res.ok || !res.id) {
+      setMsg(res.error || 'Could not create medicine');
+      return;
+    }
+    const createdId = Number(res.id);
+    await load();
+    addMedicineLine(createdId, 1, 0, 0);
+    setNewMedName('');
+    setNewMedUnit('strip');
+    setNewMedReorder(10);
+    setMsg(`New medicine “${name}” added to this PO`);
+  };
+
   const create = async (e: FormEvent) => {
     e.preventDefault();
+    setMsg('');
     const items = lines.filter((l) => l.medicine_id && l.qty_ordered > 0);
-    const res = await api<{ ok: boolean; error?: string }>('purchaseOrders:create', {
+    if (!items.length) {
+      setMsg('Add at least one medicine line');
+      return;
+    }
+    const res = await api<{ ok: boolean; error?: string; po_no?: string }>('purchaseOrders:create', {
       supplier_id: supplierId,
       items,
     });
     if (!res.ok) {
-      alert(res.error || 'Failed');
+      setMsg(res.error || 'Failed');
       return;
     }
     setLines([blankLine()]);
     setSupplierId(0);
+    setMsg(`PO ${res.po_no || ''} created`);
     load();
   };
 
@@ -105,9 +207,11 @@ export default function PurchaseOrdersPage() {
       <div className="page-header">
         <div>
           <h2>Purchase orders</h2>
-          <p>Order → receive with batch/expiry → stock + payable</p>
+          <p>Add low-stock or any/new medicines → order → receive with batch/expiry</p>
         </div>
       </div>
+
+      {msg && <div className="badge ok">{msg}</div>}
 
       <form className="card" onSubmit={create}>
         <h3>New PO</h3>
@@ -127,6 +231,19 @@ export default function PurchaseOrdersPage() {
           </select>
         </div>
 
+        <div className="btn-row" style={{ marginBottom: '0.75rem' }}>
+          <button type="button" className="btn secondary" onClick={addLowStock}>
+            Add all low-stock medicines ({low.length})
+          </button>
+          <button
+            type="button"
+            className="btn ghost"
+            onClick={() => setLines((rows) => [...rows, blankLine()])}
+          >
+            Add blank line
+          </button>
+        </div>
+
         <div className="line-list">
           {lines.map((l, i) => (
             <div className="line-row" key={i}>
@@ -141,6 +258,8 @@ export default function PurchaseOrdersPage() {
                   {meds.map((m) => (
                     <option key={m.id} value={m.id}>
                       {m.name}
+                      {typeof m.stock === 'number' ? ` · stock ${m.stock}` : ''}
+                      {typeof m.reorder_level === 'number' ? ` · reorder ${m.reorder_level}` : ''}
                     </option>
                   ))}
                 </select>
@@ -190,14 +309,37 @@ export default function PurchaseOrdersPage() {
           ))}
         </div>
 
-        <div className="btn-row">
-          <button
-            type="button"
-            className="btn secondary"
-            onClick={() => setLines((rows) => [...rows, blankLine()])}
-          >
-            Add line
+        <div className="card" style={{ marginTop: '0.75rem', background: '#f7fbf9' }}>
+          <h3>Or create a new medicine into this PO</h3>
+          <div className="grid grid-3">
+            <div className="field">
+              <label>Name</label>
+              <input
+                value={newMedName}
+                onChange={(e) => setNewMedName(e.target.value)}
+                placeholder="e.g. Dolo 650"
+              />
+            </div>
+            <div className="field">
+              <label>Unit</label>
+              <input value={newMedUnit} onChange={(e) => setNewMedUnit(e.target.value)} placeholder="strip" />
+            </div>
+            <div className="field">
+              <label>Reorder level</label>
+              <input
+                type="number"
+                min={0}
+                value={newMedReorder}
+                onChange={(e) => setNewMedReorder(Number(e.target.value) || 0)}
+              />
+            </div>
+          </div>
+          <button type="button" className="btn secondary" onClick={createNewMedicine}>
+            Create medicine + add to PO
           </button>
+        </div>
+
+        <div className="btn-row" style={{ marginTop: '0.75rem' }}>
           <button className="btn" type="submit">
             Create PO
           </button>
@@ -238,9 +380,9 @@ export default function PurchaseOrdersPage() {
                         {r.status}
                       </span>
                     </td>
-                    <td className="col-actions">
+                    <td>
                       <button className="btn secondary" type="button" onClick={() => open(r.id)}>
-                        Open / receive
+                        Open
                       </button>
                     </td>
                   </tr>
@@ -256,26 +398,22 @@ export default function PurchaseOrdersPage() {
           <div className="page-header">
             <div>
               <h3>
-                Receive {active.po.po_no}
+                Receive {active.po.po_no} · {active.po.supplier_name}
               </h3>
-              <p className="muted">{active.po.supplier_name}</p>
+              <p className="muted">Enter batch / expiry for each received line</p>
             </div>
             <button className="btn ghost" type="button" onClick={() => setActive(null)}>
               Close
             </button>
           </div>
-
           <div className="line-list">
             {active.lines.map((l) => (
-              <div className="line-row receive-row" key={l.id}>
+              <div className="line-row" key={l.id}>
                 <div className="field line-medicine">
                   <label>Medicine</label>
-                  <div className="readonly-value">
-                    <strong>{l.medicine_name}</strong>
-                    <span className="muted">
-                      Ordered {l.qty_ordered} · Received {l.qty_received} ·{' '}
-                      {formatMoney(l.purchase_price)}
-                    </span>
+                  <strong>{l.medicine_name}</strong>
+                  <div className="muted compact">
+                    Ordered {l.qty_ordered} · Received {l.qty_received} · {formatMoney(l.purchase_price)}
                   </div>
                 </div>
                 <div className="field line-qty">
@@ -283,53 +421,46 @@ export default function PurchaseOrdersPage() {
                   <input
                     type="number"
                     min={0}
-                    value={recv[l.id]?.qty_receive || 0}
+                    value={recv[l.id]?.qty_receive ?? 0}
                     onChange={(e) =>
-                      setRecv({
-                        ...recv,
-                        [l.id]: { ...recv[l.id], qty_receive: Number(e.target.value) },
-                      })
+                      setRecv((prev) => ({
+                        ...prev,
+                        [l.id]: { ...prev[l.id], qty_receive: Number(e.target.value) },
+                      }))
                     }
                   />
                 </div>
-                <div className="field line-batch">
-                  <label>Batch no</label>
+                <div className="field">
+                  <label>Batch</label>
                   <input
                     value={recv[l.id]?.batch_no || ''}
                     onChange={(e) =>
-                      setRecv({
-                        ...recv,
-                        [l.id]: { ...recv[l.id], batch_no: e.target.value },
-                      })
+                      setRecv((prev) => ({
+                        ...prev,
+                        [l.id]: { ...prev[l.id], batch_no: e.target.value },
+                      }))
                     }
-                    placeholder="Batch"
                   />
                 </div>
-                <div className="field line-expiry">
+                <div className="field">
                   <label>Expiry</label>
                   <input
                     type="date"
                     value={recv[l.id]?.expiry_date || ''}
                     onChange={(e) =>
-                      setRecv({
-                        ...recv,
-                        [l.id]: { ...recv[l.id], expiry_date: e.target.value },
-                      })
+                      setRecv((prev) => ({
+                        ...prev,
+                        [l.id]: { ...prev[l.id], expiry_date: e.target.value },
+                      }))
                     }
                   />
                 </div>
               </div>
             ))}
           </div>
-
-          <div className="btn-row">
-            <button className="btn" type="button" onClick={receive}>
-              Post receipt
-            </button>
-            <button className="btn secondary" type="button" onClick={() => setActive(null)}>
-              Cancel
-            </button>
-          </div>
+          <button className="btn" type="button" onClick={receive}>
+            Post receipt to stock
+          </button>
         </div>
       )}
     </div>

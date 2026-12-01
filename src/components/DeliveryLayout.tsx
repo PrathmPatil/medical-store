@@ -11,7 +11,7 @@ export default function DeliveryLayout() {
     <div className="app-shell">
       <aside className="sidebar no-print">
         <div className="brand">
-          <h1>Delivery Portal</h1>
+          <h1>PharmaCounter Delivery</h1>
           <p>Orders on the road</p>
         </div>
         <nav className="nav">
@@ -20,6 +20,7 @@ export default function DeliveryLayout() {
           </NavLink>
           <NavLink to="/delivery/jobs">My deliveries</NavLink>
           <NavLink to="/delivery/chat">Chat</NavLink>
+          <NavLink to="/delivery/settings">Settings</NavLink>
         </nav>
         <div className="sidebar-footer">
           <div>{user?.full_name}</div>

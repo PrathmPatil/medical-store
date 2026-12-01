@@ -3,7 +3,7 @@ import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import Modal, { useFormState } from '../components/Modal';
 import { validateUser } from '../lib/formRules';
-import { canManageSettings, normalizeRole } from '../lib/roles';
+import { canAccessDeviceSettings, canManageSettings, normalizeRole, roleLabel } from '../lib/roles';
 
 type UserRow = {
   id: number;
@@ -66,13 +66,27 @@ export default function SettingsPage() {
   const [pwd, setPwd] = useState({ current: '', next: '' });
 
   const load = async () => {
-    setSettings(await api('settings:getAll'));
-    setUsers(await api('users:list'));
-    setSuppliers(await api('suppliers:list'));
     try {
-      setAudit(await api('audit:list', 50));
+      setSettings(await api('settings:getAll'));
     } catch {
-      setAudit([]);
+      setSettings({});
+    }
+    if (canManageSettings(user?.role)) {
+      try {
+        setUsers(await api('users:list'));
+      } catch {
+        setUsers([]);
+      }
+      try {
+        setSuppliers(await api('suppliers:list'));
+      } catch {
+        setSuppliers([]);
+      }
+      try {
+        setAudit(await api('audit:list', 50));
+      } catch {
+        setAudit([]);
+      }
     }
     try {
       const status = await api<CloudStatus>('cloud:getStatus');
@@ -87,7 +101,7 @@ export default function SettingsPage() {
 
   useEffect(() => {
     load();
-  }, []);
+  }, [user?.role]);
 
   const saveSettings = async (e: FormEvent) => {
     e.preventDefault();
@@ -134,9 +148,12 @@ export default function SettingsPage() {
         return;
       }
     } else {
+      const createdUser = String(form.username).trim();
+      const createdPass = String(form.password);
+      const createdRole = roleLabel(String(form.role));
       const res = await api<{ ok: boolean; error?: string }>('users:create', {
-        username: String(form.username),
-        password: String(form.password),
+        username: createdUser,
+        password: createdPass,
         full_name: String(form.full_name),
         role: String(form.role),
         supplier_id: form.role === 'supplier' ? Number(form.supplier_id) : null,
@@ -145,11 +162,21 @@ export default function SettingsPage() {
         setMsg(res.error || 'Create failed');
         return;
       }
+      const code = cloud?.tenant?.shop_code || 'your shop code';
+      setMsg(
+        `Counter login ready — ${createdUser} / ${createdPass} (${createdRole}). On that device: Settings → Join shop with ${code}, then sign in.`
+      );
+      setUserOpen(false);
+      load();
+      return;
     }
     setUserOpen(false);
     setMsg('User saved');
     load();
   };
+
+  const isAdmin = canManageSettings(user?.role);
+  const canDevice = canAccessDeviceSettings(user?.role);
 
   const changePassword = async (e: FormEvent) => {
     e.preventDefault();
@@ -158,12 +185,29 @@ export default function SettingsPage() {
     if (res.ok) setPwd({ current: '', next: '' });
   };
 
+  if (!canDevice) {
+    return (
+      <div>
+        <div className="page-header">
+          <div>
+            <h2>Settings</h2>
+            <p>No settings for this role</p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div>
       <div className="page-header">
         <div>
           <h2>Settings</h2>
-          <p>Shop profile, users, and backup</p>
+          <p>
+            {isAdmin
+              ? 'Shop profile, counter logins, shop code, and sync'
+              : 'Join this medical shop with the owner shop code and sync'}
+          </p>
         </div>
       </div>
 
@@ -174,6 +218,7 @@ export default function SettingsPage() {
       )}
 
       <div className="grid grid-2">
+        {isAdmin ? (
         <form className="card" onSubmit={saveSettings}>
           <h3>Shop profile</h3>
           {[
@@ -226,6 +271,15 @@ export default function SettingsPage() {
             Save settings
           </button>
         </form>
+        ) : (
+          <div className="card">
+            <h3>Counter / delivery device</h3>
+            <p className="muted">
+              Ask the medical owner for their shop code, join below, then keep sync enabled so this
+              device only sees that shop’s data.
+            </p>
+          </div>
+        )}
 
         <div>
           <form className="card" onSubmit={changePassword}>
@@ -254,16 +308,23 @@ export default function SettingsPage() {
             </button>
           </form>
 
-          {['admin', 'shop', 'delivery', 'pharmacist', 'inventory', 'accountant'].includes(normalizeRole(user?.role || '')) && (
+          {canDevice && (
             <div className="card">
-              <h3>Server</h3>
+              <h3>1) Connect this shop to the server</h3>
               <p className="muted">
                 One server holds every medical owner, their shop counters, and delivery status.
-                {cloud?.tenant?.shop_code
-                  ? ` This shop code is ${cloud.tenant.shop_code}. Enter it on each counter and on the delivery login.`
-                  : ' Register this medical shop once, then give the shop code to each counter.'}
+                Only devices that register or join this shop code can sync this medical data.
               </p>
-              {normalizeRole(user?.role || '') === 'admin' && (
+              {cloud?.tenant?.shop_code ? (
+                <div className="shop-code-box">
+                  <div className="muted">Your shop code</div>
+                  <div className="shop-code-value">{cloud.tenant.shop_code}</div>
+                  <p className="muted compact">Give this code to every counter and delivery login.</p>
+                </div>
+              ) : (
+                <p className="muted">Not linked yet — register (owner) or join with a shop code.</p>
+              )}
+              {isAdmin && (
               <div className="btn-row">
                 <button
                   className="btn"
@@ -279,7 +340,7 @@ export default function SettingsPage() {
               </div>
               )}
               <div className="field">
-                <label>Join with a shop code</label>
+                <label>{isAdmin ? 'Or join with a shop code from application owner' : 'Join with medical owner shop code'}</label>
                 <input value={shopCode} onChange={(e) => setShopCode(e.target.value.toUpperCase())} placeholder="AB12CD" />
               </div>
               <div className="btn-row">
@@ -379,6 +440,8 @@ export default function SettingsPage() {
             </div>
           )}
 
+          {isAdmin && (
+          <>
           <div className="card">
             <h3>Backup</h3>
             <p className="muted">
@@ -404,6 +467,52 @@ export default function SettingsPage() {
                 }}
               >
                 Restore dual DB
+              </button>
+            </div>
+          </div>
+
+          <div className="card">
+            <h3>Privacy (DPDP / IT Act)</h3>
+            <p className="muted compact">
+              Shop is the Data Fiduciary for customer personal data. Erase a customer&apos;s personal
+              fields on request (name/phone/email/address anonymised; sales history retained for tax).
+            </p>
+            <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn secondary"
+                onClick={async () => {
+                  const id = window.prompt('Customer ID to anonymise (erasure request)');
+                  if (!id) return;
+                  const res = await api<{ ok: boolean; error?: string }>(
+                    'privacy:anonymizeCustomer',
+                    Number(id)
+                  );
+                  setMsg(res.ok ? `Customer #${id} anonymised` : res.error || 'Failed');
+                }}
+              >
+                Anonymise customer (erasure)
+              </button>
+              <button
+                type="button"
+                className="btn secondary"
+                onClick={async () => {
+                  const data = await api<{ customers: unknown[]; exported_at: string }>(
+                    'privacy:exportCustomers'
+                  );
+                  const blob = new Blob([JSON.stringify(data, null, 2)], {
+                    type: 'application/json',
+                  });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = `pharmacounter-customer-export-${Date.now()}.json`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                  setMsg('Customer data export downloaded (handle securely)');
+                }}
+              >
+                Export customer data (JSON)
               </button>
             </div>
           </div>
@@ -446,7 +555,7 @@ export default function SettingsPage() {
 
           <div className="card">
             <div className="page-header">
-              <h3>Users</h3>
+              <h3>2) Create counter / delivery logins</h3>
               <button
                 className="btn"
                 onClick={() => {
@@ -462,9 +571,13 @@ export default function SettingsPage() {
                   setUserOpen(true);
                 }}
               >
-                Add user
+                Add counter login
               </button>
             </div>
+            <p className="muted">
+              Create role <strong>shop</strong> for counters and <strong>delivery</strong> for riders. Give them the
+              shop code above so their device joins only this medical owner’s data.
+            </p>
             <div className="table-wrap">
               <table>
                 <thead>
@@ -530,11 +643,13 @@ export default function SettingsPage() {
               </table>
             </div>
           </div>
+          </>
+          )}
         </div>
       </div>
 
-      {userOpen && (
-        <Modal title={editingUser ? 'Edit user' : 'Add user'} onClose={() => setUserOpen(false)}>
+      {userOpen && isAdmin && (
+        <Modal title={editingUser ? 'Edit user' : 'New counter / staff login'} onClose={() => setUserOpen(false)}>
           <form onSubmit={saveUser}>
             {!editingUser && (
               <div className="field">

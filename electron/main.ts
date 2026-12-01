@@ -1,7 +1,13 @@
 import { app, BrowserWindow, ipcMain, dialog, shell } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
-import { initDatabase, getLocalDbPath, getServiceDbPath } from './db';
+import {
+  clearStoreDatabase,
+  initDatabase,
+  getLocalDbPath,
+  getServiceDbPath,
+  sealAllStoreDatabases,
+} from './db';
 import { registerIpcHandlers } from './ipc';
 import { getSession, clearSession, requireAdmin } from './session';
 import { startConnectivityMonitor, stopConnectivityMonitor } from './cloud';
@@ -16,17 +22,34 @@ function getDistDir() {
     : path.join(__dirname, '../dist');
 }
 
+function resolveAppIcon() {
+  const candidates = app.isPackaged
+    ? [
+        path.join(process.resourcesPath, 'pharmacounter-icon.ico'),
+        path.join(process.resourcesPath, 'pharmacounter-icon.png'),
+        path.join(app.getAppPath(), 'build', 'pharmacounter-icon.ico'),
+        path.join(app.getAppPath(), 'build', 'pharmacounter-icon.png'),
+      ]
+    : [
+        path.join(__dirname, '../build/pharmacounter-icon.ico'),
+        path.join(__dirname, '../build/pharmacounter-icon.png'),
+      ];
+  return candidates.find((candidate) => fs.existsSync(candidate));
+}
+
 function createWindow() {
   const distDir = getDistDir();
   const indexHtml = path.join(distDir, 'index.html');
   const preloadPath = path.join(__dirname, 'preload.js');
+  const iconPath = resolveAppIcon();
 
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 800,
     minWidth: 1024,
     minHeight: 680,
-    title: 'Medical Store Manager',
+    title: 'PharmaCounter',
+    ...(iconPath ? { icon: iconPath } : {}),
     webPreferences: {
       preload: preloadPath,
       contextIsolation: true,
@@ -73,11 +96,12 @@ app.whenReady().then(() => {
   ipcMain.handle('app:getSession', () => getSession());
   ipcMain.handle('app:logout', () => {
     clearSession();
+    clearStoreDatabase();
     return { ok: true };
   });
 
   ipcMain.handle('app:openExternal', async (_e, url: string) => {
-    if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) {
+    if (typeof url !== 'string' || !/^(https?:\/\/|sms:|mailto:)/i.test(url)) {
       return { ok: false, error: 'Invalid URL' };
     }
     await shell.openExternal(url);
@@ -141,9 +165,19 @@ app.whenReady().then(() => {
 
 app.on('window-all-closed', () => {
   stopConnectivityMonitor();
+  try {
+    sealAllStoreDatabases();
+  } catch {
+    /* ignore */
+  }
   if (process.platform !== 'darwin') app.quit();
 });
 
 app.on('before-quit', () => {
   stopConnectivityMonitor();
+  try {
+    sealAllStoreDatabases();
+  } catch {
+    /* ignore */
+  }
 });

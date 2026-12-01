@@ -4,7 +4,9 @@ import { useAuth } from '../lib/auth';
 import { api } from '../lib/api';
 import {
   canManagePurchases,
+  canAccessDeviceSettings,
   canManageSettings,
+  settingsPathForRole,
   canViewReports,
   normalizeRole,
   roleLabel,
@@ -44,7 +46,7 @@ type NavItem = {
 export default function AppLayout({ variant = 'admin' }: Props) {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
-  const [shopName, setShopName] = useState('MediCare Pharmacy');
+  const [shopName, setShopName] = useState('PharmaCounter');
   const [alertCount, setAlertCount] = useState(0);
   const [search, setSearch] = useState('');
   const role = normalizeRole(user?.role || 'admin');
@@ -52,7 +54,7 @@ export default function AppLayout({ variant = 'admin' }: Props) {
   const base = variant === 'shop' ? '/shop' : '';
   const purchase = canManagePurchases(role);
   const reports = canViewReports(role);
-  const settings = canManageSettings(role);
+  const settings = canManageSettings(role) || canAccessDeviceSettings(role);
 
   useEffect(() => {
     api<Record<string, string>>('settings:getAll').then((s) => {
@@ -153,10 +155,14 @@ export default function AppLayout({ variant = 'admin' }: Props) {
       });
     }
     if (settings) {
-      nav.push({ to: '/settings', label: 'Settings', icon: <IconSettings size={17} /> });
+      nav.push({
+        to: settingsPathForRole(role),
+        label: 'Settings',
+        icon: <IconSettings size={17} />,
+      });
     }
     return nav;
-  }, [alertCount, base, isAdmin, purchase, reports, settings]);
+  }, [alertCount, base, isAdmin, purchase, reports, role, settings]);
 
   const initials = (user?.full_name || user?.username || 'U')
     .split(/\s+/)

@@ -1,6 +1,21 @@
-import { getDb, syncUsersToService } from './db';
+import { randomBytes } from 'node:crypto';
+import { ensureStoreDatabase, getCatalogDb, syncUsersToService } from './db';
 import { hashPassword } from './crypto';
 import { CENTRAL_API_URL, PLATFORM_OWNER_KEY } from './central';
+import { enqueueUserRecord } from './syncDirectory';
+
+function getDb() {
+  return getCatalogDb();
+}
+
+/** One-time password for new/reset store logins (not a fixed default). */
+export function generateTempPassword(bytes = 6) {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const buf = randomBytes(bytes);
+  let out = '';
+  for (let i = 0; i < bytes; i++) out += alphabet[buf[i]! % alphabet.length];
+  return `Pc${out}!`;
+}
 
 export type PlatformPlan = {
   id: number;
@@ -231,11 +246,12 @@ function createStoreAdminLogin(opts: {
   username?: string;
   password?: string;
 }) {
-  const db = getDb();
+  const db = getCatalogDb();
   ensureStoreLoginColumns();
   let username = (opts.username || suggestLoginUsername(opts.storeCode, opts.storeName)).trim().toLowerCase();
   if (username.length < 3) username = `store${opts.storeId}`;
-  const password = opts.password && opts.password.length >= 8 ? opts.password : 'store1234';
+  const password =
+    opts.password && opts.password.length >= 8 ? opts.password : generateTempPassword();
 
   const taken = db.prepare(`SELECT id FROM users WHERE username = ?`).get(username) as
     | { id: number }
@@ -245,12 +261,21 @@ function createStoreAdminLogin(opts: {
   }
 
   const fullName = opts.ownerName?.trim() || `${opts.storeName} Admin`;
-  const info = db
-    .prepare(
-      `INSERT INTO users (username, password_hash, full_name, role, supplier_id, must_change_password, active)
-       VALUES (?, ?, ?, 'admin', NULL, 1, 1)`
-    )
-    .run(username, hashPassword(password), fullName);
+  const cols = db.prepare(`PRAGMA table_info(users)`).all() as { name: string }[];
+  const hasStoreId = cols.some((c) => c.name === 'store_id');
+  const info = hasStoreId
+    ? db
+        .prepare(
+          `INSERT INTO users (username, password_hash, full_name, role, supplier_id, must_change_password, active, store_id)
+           VALUES (?, ?, ?, 'admin', NULL, 1, 1, ?)`
+        )
+        .run(username, hashPassword(password), fullName, opts.storeId)
+    : db
+        .prepare(
+          `INSERT INTO users (username, password_hash, full_name, role, supplier_id, must_change_password, active)
+           VALUES (?, ?, ?, 'admin', NULL, 1, 1)`
+        )
+        .run(username, hashPassword(password), fullName);
 
   const userId = Number(info.lastInsertRowid);
   db.prepare(
@@ -284,10 +309,24 @@ export function provisionStoreLogin(
       username: opts?.username,
       password: opts?.password,
     });
+    ensureStoreDatabase(storeId);
     try {
       syncUsersToService();
     } catch {
       /* optional */
+    }
+    try {
+      const { activateStoreDatabase } = require('./db') as typeof import('./db');
+      activateStoreDatabase(storeId);
+      const row = getCatalogDb()
+        .prepare(
+          `SELECT username, password_hash, full_name, role, active, must_change_password, supplier_id
+           FROM users WHERE id = ?`
+        )
+        .get(login.userId) as Parameters<typeof enqueueUserRecord>[0] | undefined;
+      if (row) enqueueUserRecord(row);
+    } catch {
+      /* sync optional until shop DB ready */
     }
     return { ok: true as const, ...login };
   } catch (err) {
@@ -295,21 +334,32 @@ export function provisionStoreLogin(
   }
 }
 
-export function resetStoreLoginPassword(storeId: number, password = 'store1234') {
+export function resetStoreLoginPassword(storeId: number, password?: string) {
   const store = getStore(storeId);
   if (!store?.login_user_id) {
     return { ok: false as const, error: 'No login for this store yet. Create login first.' };
   }
-  if (password.length < 8) {
-    return { ok: false as const, error: 'Password must be at least 8 characters' };
-  }
+  const next = password && password.length >= 8 ? password : generateTempPassword();
   getDb()
     .prepare(`UPDATE users SET password_hash = ?, must_change_password = 1 WHERE id = ?`)
-    .run(hashPassword(password), store.login_user_id);
+    .run(hashPassword(next), store.login_user_id);
+  try {
+    const { activateStoreDatabase } = require('./db') as typeof import('./db');
+    activateStoreDatabase(storeId);
+    const row = getCatalogDb()
+      .prepare(
+        `SELECT username, password_hash, full_name, role, active, must_change_password, supplier_id
+         FROM users WHERE id = ?`
+      )
+      .get(store.login_user_id) as Parameters<typeof enqueueUserRecord>[0] | undefined;
+    if (row) enqueueUserRecord(row);
+  } catch {
+    /* sync optional */
+  }
   return {
     ok: true as const,
     username: store.login_username,
-    password,
+    password: next,
     must_change_password: true,
   };
 }
@@ -387,6 +437,13 @@ export async function createStore(payload: {
     });
   });
   tx();
+  if (result.storeId) {
+    try {
+      ensureStoreDatabase(result.storeId);
+    } catch (err) {
+      console.error('[platform] ensureStoreDatabase failed:', err);
+    }
+  }
   try {
     syncUsersToService();
   } catch {

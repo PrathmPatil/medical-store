@@ -7,11 +7,15 @@ app-build*
 export
 release
 share
+share-*
 test-results
+scripts/_*-tmp.*
 *.log
 .DS_Store
 *.local
 .env
+.env.*
+!.env.example
 saas/data/
 *.db
 *.db-wal

@@ -40,6 +40,8 @@ const ALLOWED_CHANNELS = new Set([
   'customers:create',
   'customers:update',
   'customers:history',
+  'privacy:anonymizeCustomer',
+  'privacy:exportCustomers',
   'sales:searchStock',
   'sales:create',
   'sales:list',

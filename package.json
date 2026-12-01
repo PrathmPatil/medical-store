@@ -38,6 +38,8 @@
     "@vitejs/plugin-react": "^4.3.4",
     "electron": "^33.2.1",
     "electron-builder": "^25.1.8",
+    "png-to-ico": "^3.0.2",
+    "rcedit": "^5.0.2",
     "typescript": "^5.7.2",
     "vite": "^6.0.6",
     "vite-plugin-electron": "^0.28.8",
@@ -46,10 +48,11 @@
   },
   "build": {
     "appId": "com.medicalstore.app",
-    "productName": "MediCare Medical Store",
+    "productName": "PharmaCounter",
     "directories": {
       "output": "share"
     },
+    "afterPack": "./scripts/afterPack.cjs",
     "forceCodeSigning": false,
     "asarUnpack": [
       "**/*.node",
@@ -60,8 +63,18 @@
       "dist-electron/**/*",
       "package.json"
     ],
+    "extraResources": [
+      {
+        "from": "build/pharmacounter-icon.ico",
+        "to": "pharmacounter-icon.ico"
+      },
+      {
+        "from": "build/pharmacounter-icon.png",
+        "to": "pharmacounter-icon.png"
+      }
+    ],
     "win": {
-      "icon": "build/app-icon.ico",
+      "icon": "build/pharmacounter-icon.ico",
       "signAndEditExecutable": false,
       "verifyUpdateCodeSignature": false,
       "target": [
@@ -85,10 +98,10 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "installerIcon": "build/app-icon.ico",
-      "uninstallerIcon": "build/app-icon.ico",
-      "shortcutName": "MediCare Medical Store",
-      "artifactName": "MediCareMedicalStore-Setup-${version}.exe"
+      "installerIcon": "build/pharmacounter-icon.ico",
+      "uninstallerIcon": "build/pharmacounter-icon.ico",
+      "shortcutName": "PharmaCounter",
+      "artifactName": "PharmaCounter-Setup-${version}.exe"
     }
   }
 }

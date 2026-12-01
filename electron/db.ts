@@ -4,8 +4,28 @@ import fs from 'node:fs';
 import { app } from 'electron';
 import { hashPassword, verifyPassword } from './crypto';
 import { CENTRAL_API_URL } from './central';
+import {
+  activateStoreDatabase,
+  bindCatalogApi,
+  clearStoreDatabase,
+  ensureStoreDatabase,
+  getActiveShopDb,
+  getActiveStoreId,
+  migrateSharedDataIntoStoreDatabases,
+  resolveStoreIdForUser,
+  sealAllStoreDatabases,
+} from './storeContext';
 
-let localDb: Database.Database | null = null;
+export {
+  activateStoreDatabase,
+  clearStoreDatabase,
+  ensureStoreDatabase,
+  getActiveStoreId,
+  resolveStoreIdForUser,
+  sealAllStoreDatabases,
+};
+
+let catalogDb: Database.Database | null = null;
 let serviceDb: Database.Database | null = null;
 
 export function getUserDataDir() {
@@ -31,9 +51,18 @@ export function getServiceDbPath() {
   return path.join(getUserDataDir(), 'medical-store.service.db');
 }
 
+/** Hub DB: users + platform_* (always open). */
+export function getCatalogDb(): Database.Database {
+  if (!catalogDb) throw new Error('Catalog database not initialized');
+  return catalogDb;
+}
+
+/**
+ * Active shop DB when a store login is in session; otherwise hub catalog.
+ * Shop business IPC should run only after activateStoreDatabase().
+ */
 export function getLocalDb(): Database.Database {
-  if (!localDb) throw new Error('Local database not initialized');
-  return localDb;
+  return getActiveShopDb() || getCatalogDb();
 }
 
 export function getServiceDb(): Database.Database {
@@ -41,7 +70,7 @@ export function getServiceDb(): Database.Database {
   return serviceDb;
 }
 
-/** Compatibility alias — local/private shop data */
+/** Compatibility alias — active shop data (or catalog when no shop selected). */
 export function getDb(): Database.Database {
   return getLocalDb();
 }
@@ -56,17 +85,63 @@ function isUsableSqliteFile(filePath: string) {
   return true;
 }
 
+/** Run full shop-data schema+migrations against any DB connection (hub or store file). */
+export function runShopSchema(db: Database.Database) {
+  const prev = catalogDb;
+  // Temporarily point helpers that call getLocalDb/getCatalog at this db via catalog slot
+  // only when initializing a standalone shop file (catalog already open).
+  const useTemp = db !== catalogDb;
+  if (useTemp) {
+    // run migrations with an explicit db by swapping getLocalDb target through a closure:
+    runSchemaOn(db);
+    return;
+  }
+  initLocalSchema();
+  migrateInventoryExtensions();
+  migrateOpsExtensions();
+  migrateSaasPrepExtensions();
+  migrateInvoiceScanExtensions();
+  void prev;
+}
+
+function runSchemaOn(db: Database.Database) {
+  // Re-bind local helpers by temporarily setting catalogDb is unsafe.
+  // Inline: assign to a module-level override.
+  schemaTargetOverride = db;
+  try {
+    initLocalSchema();
+    migrateInventoryExtensions();
+    migrateOpsExtensions();
+    migrateSaasPrepExtensions();
+    migrateInvoiceScanExtensions();
+  } finally {
+    schemaTargetOverride = null;
+  }
+}
+
+let schemaTargetOverride: Database.Database | null = null;
+
+function schemaDb(): Database.Database {
+  return schemaTargetOverride || getLocalDb();
+}
+
 export function initDatabase() {
   migrateLegacyIfNeeded();
   repairEmptyServiceDb();
 
-  localDb = new Database(getLocalDbPath());
-  localDb.pragma('journal_mode = WAL');
-  localDb.pragma('foreign_keys = ON');
+  catalogDb = new Database(getLocalDbPath());
+  catalogDb.pragma('journal_mode = WAL');
+  catalogDb.pragma('foreign_keys = ON');
 
   serviceDb = new Database(getServiceDbPath());
   serviceDb.pragma('journal_mode = WAL');
   serviceDb.pragma('foreign_keys = ON');
+
+  bindCatalogApi({
+    getCatalogDb,
+    getUserDataDir,
+    runShopSchema: (db) => runSchemaOn(db),
+  });
 
   recoverFailedUserMigration();
   initLocalSchema();
@@ -75,11 +150,27 @@ export function initDatabase() {
   migrateOpsExtensions();
   migrateSaasPrepExtensions();
   migrateInvoiceScanExtensions();
+  ensureUsersStoreIdColumn();
   initServiceSchema();
   migrateServiceDeliveryExtensions();
   seedDefaults();
   syncUsersToService();
   migrateSharedFromLegacyLocal();
+  migrateSharedDataIntoStoreDatabases();
+  // Ensure no plaintext shop DB sits on disk after boot/migration.
+  try {
+    sealAllStoreDatabases();
+  } catch (err) {
+    console.error('[db] sealAllStoreDatabases failed:', err);
+  }
+}
+
+function ensureUsersStoreIdColumn() {
+  const db = getCatalogDb();
+  const cols = db.prepare(`PRAGMA table_info(users)`).all() as { name: string }[];
+  if (!cols.some((c) => c.name === 'store_id')) {
+    db.exec(`ALTER TABLE users ADD COLUMN store_id INTEGER`);
+  }
 }
 
 /** Remove blank/corrupt service DB so schema can be created fresh */
@@ -146,7 +237,7 @@ function migrateLegacyIfNeeded() {
 }
 
 function initLocalSchema() {
-  const db = getLocalDb();
+  const db = schemaDb();
   db.exec(`
     CREATE TABLE IF NOT EXISTS settings (
       key TEXT PRIMARY KEY,
@@ -371,7 +462,7 @@ function initLocalSchema() {
 
 /** Batch status + ensure ledger/audit exist on upgraded DBs */
 function migrateInventoryExtensions() {
-  const db = getLocalDb();
+  const db = schemaDb();
   const cols = db.prepare('PRAGMA table_info(batches)').all() as { name: string }[];
   if (cols.length && !cols.some((c) => c.name === 'status')) {
     db.exec(
@@ -408,7 +499,7 @@ function migrateInventoryExtensions() {
 
 /** Catalog fields, parked carts, POs, stocktakes, voids, supplier returns */
 function migrateOpsExtensions() {
-  const db = getLocalDb();
+  const db = schemaDb();
 
   const addCol = (table: string, col: string, ddl: string) => {
     const cols = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
@@ -558,7 +649,7 @@ function migrateOpsExtensions() {
  * Default org/branch/store = local single-pharmacy identity.
  */
 function migrateSaasPrepExtensions() {
-  const db = getLocalDb();
+  const db = schemaDb();
   const addCol = (table: string, col: string, ddl: string) => {
     const cols = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
     if (cols.length && !cols.some((c) => c.name === col)) {
@@ -674,7 +765,7 @@ function migrateSaasPrepExtensions() {
 
 /** Invoice photo OCR → purchase import */
 function migrateInvoiceScanExtensions() {
-  const db = getLocalDb();
+  const db = schemaDb();
   db.exec(`
     CREATE TABLE IF NOT EXISTS invoice_scans (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -882,14 +973,12 @@ function seedServiceParties() {
 
 /** Mirror local auth users into service DB for chat/delivery joins */
 export function syncUsersToService() {
-  const local = getLocalDb();
+  const catalog = getCatalogDb();
   const svc = getServiceDb();
-  const users = local
+  const users = catalog
     .prepare(
-      `SELECT u.id, u.username, u.full_name, u.role, u.supplier_id, u.active,
-              s.phone as supplier_phone
-       FROM users u
-       LEFT JOIN suppliers s ON s.id = u.supplier_id`
+      `SELECT u.id, u.username, u.full_name, u.role, u.supplier_id, u.active
+       FROM users u`
     )
     .all() as {
     id: number;
@@ -898,17 +987,17 @@ export function syncUsersToService() {
     role: string;
     supplier_id: number | null;
     active: number;
-    supplier_phone: string | null;
   }[];
 
+  const settingsDb = getActiveShopDb() || catalog;
   const shopWhatsApp =
     (
-      local.prepare(`SELECT value FROM settings WHERE key = 'shop_whatsapp'`).get() as
+      settingsDb.prepare(`SELECT value FROM settings WHERE key = 'shop_whatsapp'`).get() as
         | { value?: string }
         | undefined
     )?.value ||
     (
-      local.prepare(`SELECT value FROM settings WHERE key = 'shop_phone'`).get() as
+      settingsDb.prepare(`SELECT value FROM settings WHERE key = 'shop_phone'`).get() as
         | { value?: string }
         | undefined
     )?.value ||
@@ -928,8 +1017,7 @@ export function syncUsersToService() {
   const tx = svc.transaction(() => {
     for (const u of users) {
       let phone: string | null = null;
-      if (u.role === 'supplier') phone = u.supplier_phone || null;
-      else if (u.role === 'admin' || u.role === 'shop') phone = shopWhatsApp;
+      if (u.role === 'admin' || u.role === 'shop') phone = shopWhatsApp;
       upsert.run(u.id, u.username, u.full_name, u.role, u.supplier_id, phone, u.active);
     }
   });
@@ -1046,7 +1134,7 @@ function migrateSharedFromLegacyLocal() {
 }
 
 function recoverFailedUserMigration() {
-  const database = getLocalDb();
+  const database = getCatalogDb();
   const tables = (
     database.prepare(`SELECT name FROM sqlite_master WHERE type='table'`).all() as { name: string }[]
   ).map((t) => t.name);
@@ -1059,7 +1147,7 @@ function recoverFailedUserMigration() {
 }
 
 function migrateUsersSchema() {
-  const database = getLocalDb();
+  const database = getCatalogDb();
   database.exec(`DROP TABLE IF EXISTS users_mig`);
 
   const cols = database.prepare('PRAGMA table_info(users)').all() as { name: string }[];
@@ -1167,7 +1255,7 @@ function ensurePlatformSchema(database: Database.Database) {
 }
 
 function seedDefaults() {
-  const database = getLocalDb();
+  const database = getCatalogDb();
   ensurePlatformSchema(database);
 
   const upsertUser = database.prepare(
@@ -1189,10 +1277,8 @@ function seedDefaults() {
     }
   };
 
+  // Only the application owner is seeded. Shop staff are created by the owner (or on mobile).
   seedUser('owner', 'owner123', 'Platform Owner', 'platform_owner');
-  seedUser('admin', 'admin123', 'Administrator', 'admin');
-  seedUser('shop', 'shop123', 'Medical Shop', 'shop');
-  seedUser('delivery', 'delivery123', 'Delivery Person', 'delivery');
 
   const upsertPlan = database.prepare(
     `INSERT INTO platform_plans (code, name, price_monthly, price_yearly, max_devices, features)
@@ -1231,12 +1317,7 @@ function seedDefaults() {
   const forceChange = database.prepare(
     `UPDATE users SET must_change_password = 1 WHERE username = ? AND must_change_password = 0`
   );
-  for (const [username, plain] of [
-    ['owner', 'owner123'],
-    ['admin', 'admin123'],
-    ['shop', 'shop123'],
-    ['delivery', 'delivery123'],
-  ] as const) {
+  for (const [username, plain] of [['owner', 'owner123']] as const) {
     const row = database.prepare('SELECT id, password_hash FROM users WHERE username = ?').get(username) as
       | { id: number; password_hash: string }
       | undefined;
@@ -1245,11 +1326,25 @@ function seedDefaults() {
     }
   }
 
+  // Retire legacy demo seeds if they are still on well-known passwords
+  for (const [username, plain] of [
+    ['admin', 'admin123'],
+    ['shop', 'shop123'],
+    ['delivery', 'delivery123'],
+  ] as const) {
+    const row = database.prepare('SELECT id, password_hash FROM users WHERE username = ?').get(username) as
+      | { id: number; password_hash: string }
+      | undefined;
+    if (row && verifyPassword(plain, row.password_hash)) {
+      database.prepare(`UPDATE users SET active = 0 WHERE id = ?`).run(row.id);
+    }
+  }
+
   const upsert = database.prepare(
     'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING'
   );
   const defaults: Record<string, string> = {
-    shop_name: 'MediCare Pharmacy',
+    shop_name: 'PharmaCounter',
     shop_address: '123 Health Street',
     shop_phone: '9876543210',
     shop_gstin: '',

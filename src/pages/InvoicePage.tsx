@@ -86,6 +86,36 @@ export default function InvoicePage() {
           <button className="btn" onClick={() => window.print()}>
             Print
           </button>
+          <button
+            className="btn secondary"
+            type="button"
+            onClick={async () => {
+              const phone = String(sale.customer_phone || '').replace(/\D/g, '');
+              const text = encodeURIComponent(
+                `Invoice ${String(sale.invoice_no)} · Total ${formatMoney(Number(sale.total || 0))} · MediCare Medical Store`
+              );
+              const url = phone
+                ? `https://wa.me/91${phone.replace(/^91/, '')}?text=${text}`
+                : `https://wa.me/?text=${text}`;
+              await api('app:openExternal', url);
+            }}
+          >
+            WhatsApp
+          </button>
+          <button
+            className="btn secondary"
+            type="button"
+            onClick={async () => {
+              const phone = String(sale.customer_phone || '').replace(/\D/g, '');
+              const body = encodeURIComponent(
+                `Invoice ${String(sale.invoice_no)} total ${formatMoney(Number(sale.total || 0))}`
+              );
+              const url = phone ? `sms:${phone}?body=${body}` : `sms:?body=${body}`;
+              await api('app:openExternal', url);
+            }}
+          >
+            SMS
+          </button>
           <button className="btn secondary" type="button" onClick={openDelivery}>
             Place delivery
           </button>

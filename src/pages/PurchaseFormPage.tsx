@@ -9,6 +9,7 @@ type Line = {
   batch_no: string;
   expiry_date: string;
   qty: number;
+  free_qty: number;
   purchase_price: number;
   mrp: number;
 };
@@ -18,6 +19,7 @@ const blankLine = (): Line => ({
   batch_no: '',
   expiry_date: '',
   qty: 1,
+  free_qty: 0,
   purchase_price: 0,
   mrp: 0,
 });
@@ -29,6 +31,7 @@ export default function PurchaseFormPage() {
   const [supplierId, setSupplierId] = useState(0);
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
   const [taxPercent, setTaxPercent] = useState(12);
+  const [discount, setDiscount] = useState(0);
   const [paid, setPaid] = useState(0);
   const [notes, setNotes] = useState('');
   const [items, setItems] = useState<Line[]>([blankLine()]);
@@ -50,13 +53,17 @@ export default function PurchaseFormPage() {
   };
 
   const subtotal = items.reduce((sum, i) => sum + i.qty * i.purchase_price, 0);
-  const tax = (subtotal * taxPercent) / 100;
-  const total = subtotal + tax;
+  const discountApplied = Math.min(Math.max(0, discount), subtotal);
+  const taxable = subtotal - discountApplied;
+  const tax = (taxable * taxPercent) / 100;
+  const total = taxable + tax;
 
   const onSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError('');
-    const valid = items.filter((i) => i.medicine_id && i.batch_no && i.expiry_date && i.qty > 0);
+    const valid = items.filter(
+      (i) => i.medicine_id && i.batch_no && i.expiry_date && i.qty + i.free_qty > 0
+    );
     if (!supplierId || valid.length === 0) {
       setError('Add supplier and at least one valid line item');
       return;
@@ -65,6 +72,7 @@ export default function PurchaseFormPage() {
       supplier_id: supplierId,
       purchase_date: date,
       tax_percent: taxPercent,
+      discount: discountApplied,
       paid,
       notes,
       items: valid,
@@ -122,6 +130,7 @@ export default function PurchaseFormPage() {
                 <th>Batch</th>
                 <th>Expiry</th>
                 <th>Qty</th>
+                <th>Free</th>
                 <th>Purchase</th>
                 <th>MRP</th>
                 <th></th>
@@ -162,9 +171,17 @@ export default function PurchaseFormPage() {
                   <td>
                     <input
                       type="number"
-                      min={1}
+                      min={0}
                       value={item.qty}
                       onChange={(e) => updateItem(idx, { qty: Number(e.target.value) })}
+                    />
+                  </td>
+                  <td>
+                    <input
+                      type="number"
+                      min={0}
+                      value={item.free_qty}
+                      onChange={(e) => updateItem(idx, { free_qty: Number(e.target.value) })}
                     />
                   </td>
                   <td>
@@ -207,6 +224,15 @@ export default function PurchaseFormPage() {
 
         <div className="grid grid-3">
           <div className="field">
+            <label>Bill discount ₹</label>
+            <input
+              type="number"
+              step="0.01"
+              value={discount}
+              onChange={(e) => setDiscount(Number(e.target.value))}
+            />
+          </div>
+          <div className="field">
             <label>Paid now</label>
             <input type="number" step="0.01" value={paid} onChange={(e) => setPaid(Number(e.target.value))} />
           </div>
@@ -216,6 +242,7 @@ export default function PurchaseFormPage() {
           </div>
           <div>
             <div className="muted">Subtotal: {subtotal.toFixed(2)}</div>
+            <div className="muted">Discount: {discountApplied.toFixed(2)}</div>
             <div className="muted">Tax: {tax.toFixed(2)}</div>
             <strong>Total: {total.toFixed(2)}</strong>
           </div>

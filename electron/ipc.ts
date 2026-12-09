@@ -845,6 +845,7 @@ export function registerIpcHandlers() {
         purchase_date: string;
         invoice_no?: string;
         tax_percent: number;
+        discount?: number;
         paid: number;
         notes?: string;
         items: Array<{
@@ -852,6 +853,7 @@ export function registerIpcHandlers() {
           batch_no: string;
           expiry_date: string;
           qty: number;
+          free_qty?: number;
           purchase_price: number;
           mrp: number;
         }>;
@@ -867,19 +869,23 @@ export function registerIpcHandlers() {
         for (const item of payload.items) {
           subtotal += item.qty * item.purchase_price;
         }
-        const tax_amount = (subtotal * (payload.tax_percent || 0)) / 100;
-        const total = subtotal + tax_amount;
+        const discount = Math.min(Math.max(0, Number(payload.discount ?? 0) || 0), subtotal);
+        const taxable = subtotal - discount;
+        const tax_amount = (taxable * (payload.tax_percent || 0)) / 100;
+        const total = taxable + tax_amount;
 
         const info = db
           .prepare(
-            `INSERT INTO purchases (invoice_no, supplier_id, purchase_date, subtotal, tax_amount, total, paid, notes, created_by)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            `INSERT INTO purchases
+             (invoice_no, supplier_id, purchase_date, subtotal, discount, tax_amount, total, paid, notes, created_by)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           )
           .run(
             invoice_no,
             payload.supplier_id,
             payload.purchase_date,
             subtotal,
+            discount,
             tax_amount,
             total,
             payload.paid,
@@ -890,25 +896,34 @@ export function registerIpcHandlers() {
 
         const insertItem = db.prepare(
           `INSERT INTO purchase_items
-           (purchase_id, medicine_id, batch_id, batch_no, expiry_date, qty, purchase_price, mrp, tax_percent, line_total)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           (purchase_id, medicine_id, batch_id, batch_no, expiry_date, qty, free_qty, purchase_price, mrp, tax_percent, line_total)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         );
 
         for (const item of payload.items) {
+          const free_qty = Math.max(0, Number(item.free_qty) || 0);
+          const stock_qty = item.qty + free_qty;
           let batch = db
             .prepare('SELECT id, qty FROM batches WHERE medicine_id = ? AND batch_no = ?')
             .get(item.medicine_id, item.batch_no) as { id: number; qty: number } | undefined;
           let batchId: number;
           if (batch) {
             db.prepare(
-              `UPDATE batches SET qty = qty + ?, expiry_date = ?, mrp = ?, purchase_price = ? WHERE id = ?`
-            ).run(item.qty, item.expiry_date, item.mrp, item.purchase_price, batch.id);
+              `UPDATE batches SET qty = qty + ?, expiry_date = ?, mrp = ?, purchase_price = ?, supplier_id = ? WHERE id = ?`
+            ).run(
+              stock_qty,
+              item.expiry_date,
+              item.mrp,
+              item.purchase_price,
+              payload.supplier_id,
+              batch.id
+            );
             batchId = batch.id;
           } else {
             const b = db
               .prepare(
-                `INSERT INTO batches (medicine_id, batch_no, expiry_date, mrp, purchase_price, qty)
-                 VALUES (?, ?, ?, ?, ?, ?)`
+                `INSERT INTO batches (medicine_id, batch_no, expiry_date, mrp, purchase_price, qty, supplier_id)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)`
               )
               .run(
                 item.medicine_id,
@@ -916,7 +931,8 @@ export function registerIpcHandlers() {
                 item.expiry_date,
                 item.mrp,
                 item.purchase_price,
-                item.qty
+                stock_qty,
+                payload.supplier_id
               );
             batchId = Number(b.lastInsertRowid);
           }
@@ -928,6 +944,7 @@ export function registerIpcHandlers() {
             item.batch_no,
             item.expiry_date,
             item.qty,
+            free_qty,
             item.purchase_price,
             item.mrp,
             payload.tax_percent,
@@ -939,7 +956,7 @@ export function registerIpcHandlers() {
             batch_id: batchId,
             batch_no: item.batch_no,
             movement_type: 'purchase_receipt',
-            qty_delta: item.qty,
+            qty_delta: stock_qty,
             qty_after: after.qty,
             source_type: 'purchase',
             source_id: purchaseId,
@@ -3320,9 +3337,12 @@ export function registerIpcHandlers() {
       payload: {
         scan_id: number;
         dealer_name: string;
+        supplier_gstin?: string;
+        supplier_phone?: string;
         invoice_no?: string;
         invoice_date?: string;
         tax_percent?: number;
+        bill_discount?: number;
         paid?: number;
         notes?: string;
         lines: Array<
@@ -3345,6 +3365,8 @@ export function registerIpcHandlers() {
 
       const dealer = (payload.dealer_name || '').trim();
       if (!dealer) return { ok: false as const, error: 'Dealer / supplier name is required' };
+      const gstin = (payload.supplier_gstin || '').trim().toUpperCase();
+      const phone = (payload.supplier_phone || '').trim();
 
       const lines = payload.lines || [];
       if (!lines.length) return { ok: false as const, error: 'Add at least one line' };
@@ -3354,8 +3376,10 @@ export function registerIpcHandlers() {
         if (!line.medicine_name?.trim()) {
           return { ok: false as const, error: `Line ${i + 1}: medicine name required` };
         }
-        if (!(Number(line.qty) > 0)) {
-          return { ok: false as const, error: `Line ${i + 1}: qty required` };
+        const paidQty = Number(line.qty) || 0;
+        const freeQty = Number(line.free_qty) || 0;
+        if (paidQty + freeQty <= 0) {
+          return { ok: false as const, error: `Line ${i + 1}: qty or free qty required` };
         }
         if (
           line.purchase_price == null ||
@@ -3369,13 +3393,23 @@ export function registerIpcHandlers() {
 
       try {
         const result = db.transaction(() => {
-          let supplier = db
-            .prepare('SELECT id FROM suppliers WHERE active = 1 AND lower(name) = lower(?)')
-            .get(dealer) as { id: number } | undefined;
+          let supplier: { id: number } | undefined;
+          if (gstin) {
+            supplier = db
+              .prepare(
+                `SELECT id FROM suppliers WHERE active = 1 AND upper(coalesce(gstin,'')) = ? LIMIT 1`
+              )
+              .get(gstin) as { id: number } | undefined;
+          }
+          if (!supplier) {
+            supplier = db
+              .prepare('SELECT id FROM suppliers WHERE active = 1 AND lower(name) = lower(?)')
+              .get(dealer) as { id: number } | undefined;
+          }
           if (!supplier) {
             const s = db
-              .prepare(`INSERT INTO suppliers (name) VALUES (?)`)
-              .run(dealer);
+              .prepare(`INSERT INTO suppliers (name, phone, gstin) VALUES (?, ?, ?)`)
+              .run(dealer, phone || null, gstin || null);
             const supplierId = Number(s.lastInsertRowid);
             getServiceDb()
               .prepare(
@@ -3384,6 +3418,33 @@ export function registerIpcHandlers() {
               )
               .run(dealer, supplierId);
             supplier = { id: supplierId };
+          } else {
+            db.prepare(
+              `UPDATE suppliers SET
+                 name = CASE WHEN trim(name) = '' THEN ? ELSE name END,
+                 phone = CASE WHEN ? != '' AND (phone IS NULL OR trim(phone) = '') THEN ? ELSE phone END,
+                 gstin = CASE WHEN ? != '' AND (gstin IS NULL OR trim(gstin) = '') THEN ? ELSE gstin END
+               WHERE id = ?`
+            ).run(dealer, phone, phone || null, gstin, gstin || null, supplier.id);
+          }
+
+          const headerTax = Number(payload.tax_percent ?? 0) || 0;
+          const discount = Math.max(0, Number(payload.bill_discount ?? 0) || 0);
+          const paid = Number(payload.paid ?? 0) || 0;
+          const purchase_date = (payload.invoice_date || '').trim() || today();
+          const invoice_no =
+            payload.invoice_no?.trim() ||
+            nextInvoiceNo('purchase_prefix', 'purchases', 'invoice_no');
+
+          if (payload.invoice_no?.trim()) {
+            const dup = db
+              .prepare(
+                `SELECT id FROM purchases WHERE supplier_id = ? AND lower(invoice_no) = lower(?) LIMIT 1`
+              )
+              .get(supplier.id, invoice_no) as { id: number } | undefined;
+            if (dup) {
+              throw new Error(`Invoice ${invoice_no} already exists for this supplier`);
+            }
           }
 
           const purchaseItems: Array<{
@@ -3391,12 +3452,17 @@ export function registerIpcHandlers() {
             batch_no: string;
             expiry_date: string;
             qty: number;
+            free_qty: number;
+            stock_qty: number;
             purchase_price: number;
             mrp: number;
+            tax_percent: number;
+            line_total: number;
           }> = [];
 
           for (const line of lines) {
             const name = line.medicine_name.trim();
+            const hsn = (line.hsn || '').trim();
             let medicineId = line.medicine_id ? Number(line.medicine_id) : 0;
             if (medicineId) {
               const exists = db
@@ -3423,57 +3489,71 @@ export function registerIpcHandlers() {
                 } else {
                   const m = db
                     .prepare(
-                      `INSERT INTO medicines (name, reorder_level, unit) VALUES (?, 10, 'strip')`
+                      `INSERT INTO medicines (name, hsn, reorder_level, unit) VALUES (?, ?, 10, 'strip')`
                     )
-                    .run(name);
+                    .run(name, hsn || null);
                   medicineId = Number(m.lastInsertRowid);
                 }
               }
             }
+            if (hsn) {
+              db.prepare(
+                `UPDATE medicines SET hsn = CASE WHEN hsn IS NULL OR trim(hsn) = '' THEN ? ELSE hsn END WHERE id = ?`
+              ).run(hsn, medicineId);
+            }
 
-            const qty = Number(line.qty);
+            const qty = Number(line.qty) || 0;
+            const free_qty = Math.max(0, Number(line.free_qty) || 0);
             const purchase_price = Number(line.purchase_price);
             const mrp = Number(line.mrp ?? purchase_price);
             const batch_no = (line.batch_no || 'NA').trim() || 'NA';
             const expiry_date =
               (line.expiry_date || '').trim() ||
               new Date(Date.now() + 365 * 86400000).toISOString().slice(0, 10);
+            const tax_percent =
+              line.tax_percent != null && Number.isFinite(Number(line.tax_percent))
+                ? Number(line.tax_percent)
+                : headerTax;
 
             purchaseItems.push({
               medicine_id: medicineId,
               batch_no,
               expiry_date,
               qty,
+              free_qty,
+              stock_qty: qty + free_qty,
               purchase_price,
               mrp,
+              tax_percent,
+              line_total: qty * purchase_price,
             });
           }
 
-          const tax_percent = Number(payload.tax_percent ?? 0) || 0;
-          const paid = Number(payload.paid ?? 0) || 0;
-          const purchase_date =
-            (payload.invoice_date || '').trim() || today();
-          const invoice_no =
-            payload.invoice_no?.trim() ||
-            nextInvoiceNo('purchase_prefix', 'purchases', 'invoice_no');
-
           let subtotal = 0;
-          for (const item of purchaseItems) {
-            subtotal += item.qty * item.purchase_price;
+          for (const item of purchaseItems) subtotal += item.line_total;
+          const discountApplied = Math.min(discount, subtotal);
+          const taxable = subtotal - discountApplied;
+          let tax_amount = 0;
+          if (subtotal > 0) {
+            for (const item of purchaseItems) {
+              const share = item.line_total / subtotal;
+              tax_amount += ((item.line_total - discountApplied * share) * item.tax_percent) / 100;
+            }
           }
-          const tax_amount = (subtotal * tax_percent) / 100;
-          const total = subtotal + tax_amount;
+          const total = taxable + tax_amount;
 
           const info = db
             .prepare(
-              `INSERT INTO purchases (invoice_no, supplier_id, purchase_date, subtotal, tax_amount, total, paid, notes, created_by)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              `INSERT INTO purchases
+               (invoice_no, supplier_id, purchase_date, subtotal, discount, tax_amount, total, paid, notes, created_by)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
             )
             .run(
               invoice_no,
               supplier.id,
               purchase_date,
               subtotal,
+              discountApplied,
               tax_amount,
               total,
               paid,
@@ -3484,8 +3564,8 @@ export function registerIpcHandlers() {
 
           const insertItem = db.prepare(
             `INSERT INTO purchase_items
-             (purchase_id, medicine_id, batch_id, batch_no, expiry_date, qty, purchase_price, mrp, tax_percent, line_total)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+             (purchase_id, medicine_id, batch_id, batch_no, expiry_date, qty, free_qty, purchase_price, mrp, tax_percent, line_total)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           );
 
           for (const item of purchaseItems) {
@@ -3495,14 +3575,21 @@ export function registerIpcHandlers() {
             let batchId: number;
             if (batch) {
               db.prepare(
-                `UPDATE batches SET qty = qty + ?, expiry_date = ?, mrp = ?, purchase_price = ? WHERE id = ?`
-              ).run(item.qty, item.expiry_date, item.mrp, item.purchase_price, batch.id);
+                `UPDATE batches SET qty = qty + ?, expiry_date = ?, mrp = ?, purchase_price = ?, supplier_id = ? WHERE id = ?`
+              ).run(
+                item.stock_qty,
+                item.expiry_date,
+                item.mrp,
+                item.purchase_price,
+                supplier.id,
+                batch.id
+              );
               batchId = batch.id;
             } else {
               const b = db
                 .prepare(
-                  `INSERT INTO batches (medicine_id, batch_no, expiry_date, mrp, purchase_price, qty)
-                   VALUES (?, ?, ?, ?, ?, ?)`
+                  `INSERT INTO batches (medicine_id, batch_no, expiry_date, mrp, purchase_price, qty, supplier_id)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)`
                 )
                 .run(
                   item.medicine_id,
@@ -3510,11 +3597,11 @@ export function registerIpcHandlers() {
                   item.expiry_date,
                   item.mrp,
                   item.purchase_price,
-                  item.qty
+                  item.stock_qty,
+                  supplier.id
                 );
               batchId = Number(b.lastInsertRowid);
             }
-            const lineTotal = item.qty * item.purchase_price;
             insertItem.run(
               purchaseId,
               item.medicine_id,
@@ -3522,10 +3609,11 @@ export function registerIpcHandlers() {
               item.batch_no,
               item.expiry_date,
               item.qty,
+              item.free_qty,
               item.purchase_price,
               item.mrp,
-              tax_percent,
-              lineTotal
+              item.tax_percent,
+              item.line_total
             );
             const after = db.prepare('SELECT qty FROM batches WHERE id = ?').get(batchId) as {
               qty: number;
@@ -3535,7 +3623,7 @@ export function registerIpcHandlers() {
               batch_id: batchId,
               batch_no: item.batch_no,
               movement_type: 'purchase_receipt',
-              qty_delta: item.qty,
+              qty_delta: item.stock_qty,
               qty_after: after.qty,
               source_type: 'purchase',
               source_id: purchaseId,
@@ -3553,13 +3641,19 @@ export function registerIpcHandlers() {
 
           const extract: InvoiceOcrExtract = {
             dealer_name: dealer,
+            supplier_gstin: gstin || undefined,
+            supplier_phone: phone || undefined,
             invoice_no: payload.invoice_no,
             invoice_date: payload.invoice_date,
+            bill_discount: discountApplied || undefined,
+            tax_percent: headerTax || undefined,
             lines: lines.map((l) => ({
               medicine_name: l.medicine_name,
+              hsn: l.hsn,
               batch_no: l.batch_no,
               expiry_date: l.expiry_date,
-              qty: Number(l.qty),
+              qty: Number(l.qty) || 0,
+              free_qty: Number(l.free_qty) || 0,
               purchase_price: Number(l.purchase_price),
               mrp: l.mrp != null ? Number(l.mrp) : undefined,
               tax_percent: l.tax_percent != null ? Number(l.tax_percent) : undefined,

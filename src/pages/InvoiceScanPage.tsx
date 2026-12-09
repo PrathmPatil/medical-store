@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, useEffect, useMemo, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { api } from '../lib/api';
 
@@ -6,9 +6,11 @@ type Medicine = { id: number; name: string };
 
 type EditLine = {
   medicine_name: string;
+  hsn: string;
   batch_no: string;
   expiry_date: string;
   qty: string;
+  free_qty: string;
   purchase_price: string;
   mrp: string;
   tax_percent: string;
@@ -20,13 +22,19 @@ type ExtractResult = {
   id?: number;
   extract?: {
     dealer_name: string;
+    supplier_gstin?: string;
+    supplier_phone?: string;
     invoice_no?: string;
     invoice_date?: string;
+    bill_discount?: number;
+    tax_percent?: number;
     lines: Array<{
       medicine_name: string;
+      hsn?: string;
       batch_no?: string;
       expiry_date?: string;
       qty?: number;
+      free_qty?: number;
       purchase_price?: number;
       mrp?: number;
       tax_percent?: number;
@@ -39,9 +47,11 @@ type ExtractResult = {
 
 const blankLine = (): EditLine => ({
   medicine_name: '',
+  hsn: '',
   batch_no: '',
   expiry_date: '',
   qty: '1',
+  free_qty: '0',
   purchase_price: '',
   mrp: '',
   tax_percent: '',
@@ -54,9 +64,11 @@ function toEditLines(
   if (!lines?.length) return [blankLine()];
   return lines.map((l) => ({
     medicine_name: l.medicine_name || '',
+    hsn: l.hsn || '',
     batch_no: l.batch_no || '',
     expiry_date: l.expiry_date || '',
     qty: l.qty != null ? String(l.qty) : '1',
+    free_qty: l.free_qty != null ? String(l.free_qty) : '0',
     purchase_price: l.purchase_price != null ? String(l.purchase_price) : '',
     mrp: l.mrp != null ? String(l.mrp) : '',
     tax_percent: l.tax_percent != null ? String(l.tax_percent) : '',
@@ -74,9 +86,12 @@ export default function InvoiceScanPage() {
   const [scanId, setScanId] = useState<number | null>(null);
   const [imagePath, setImagePath] = useState('');
   const [dealerName, setDealerName] = useState('');
+  const [supplierGstin, setSupplierGstin] = useState('');
+  const [supplierPhone, setSupplierPhone] = useState('');
   const [invoiceNo, setInvoiceNo] = useState('');
   const [invoiceDate, setInvoiceDate] = useState(new Date().toISOString().slice(0, 10));
   const [taxPercent, setTaxPercent] = useState(0);
+  const [billDiscount, setBillDiscount] = useState(0);
   const [paid, setPaid] = useState(0);
   const [notes, setNotes] = useState('');
   const [lines, setLines] = useState<EditLine[]>([blankLine()]);
@@ -96,9 +111,47 @@ export default function InvoiceScanPage() {
     if (!n) return null;
     const exact = medicines.find((m) => m.name.toLowerCase() === n);
     if (exact) return exact.id;
-    const fuzzy = medicines.find((m) => m.name.toLowerCase().includes(n) || n.includes(m.name.toLowerCase()));
+    const fuzzy = medicines.find(
+      (m) => m.name.toLowerCase().includes(n) || n.includes(m.name.toLowerCase())
+    );
     return fuzzy?.id ?? null;
   };
+
+  const totals = useMemo(() => {
+    let subtotal = 0;
+    let tax = 0;
+    for (const line of lines) {
+      const qty = Number(line.qty) || 0;
+      const rate = Number(line.purchase_price) || 0;
+      const lineTotal = qty * rate;
+      const lineTax =
+        line.tax_percent === '' ? taxPercent : Number(line.tax_percent) || 0;
+      subtotal += lineTotal;
+      tax += (lineTotal * lineTax) / 100;
+    }
+    const discount = Math.min(Math.max(0, billDiscount), subtotal);
+    const taxable = subtotal - discount;
+    let taxAfterDiscount = 0;
+    if (subtotal > 0) {
+      for (const line of lines) {
+        const qty = Number(line.qty) || 0;
+        const rate = Number(line.purchase_price) || 0;
+        const lineTotal = qty * rate;
+        const share = lineTotal / subtotal;
+        const lineTax =
+          line.tax_percent === '' ? taxPercent : Number(line.tax_percent) || 0;
+        taxAfterDiscount += ((lineTotal - discount * share) * lineTax) / 100;
+      }
+    } else {
+      taxAfterDiscount = tax;
+    }
+    return {
+      subtotal,
+      discount,
+      tax: taxAfterDiscount,
+      total: taxable + taxAfterDiscount,
+    };
+  }, [lines, billDiscount, taxPercent]);
 
   const pickAndExtract = async () => {
     setError('');
@@ -126,8 +179,12 @@ export default function InvoiceScanPage() {
       }
       setScanId(res.id);
       setDealerName(res.extract.dealer_name || '');
+      setSupplierGstin(res.extract.supplier_gstin || '');
+      setSupplierPhone(res.extract.supplier_phone || '');
       setInvoiceNo(res.extract.invoice_no || '');
       if (res.extract.invoice_date) setInvoiceDate(res.extract.invoice_date);
+      if (res.extract.bill_discount != null) setBillDiscount(Number(res.extract.bill_discount) || 0);
+      if (res.extract.tax_percent != null) setTaxPercent(Number(res.extract.tax_percent) || 0);
       const editLines = toEditLines(res.extract.lines).map((l) => ({
         ...l,
         medicine_id: matchMedicine(l.medicine_name),
@@ -172,16 +229,21 @@ export default function InvoiceScanPage() {
         {
           scan_id: scanId,
           dealer_name: dealerName,
+          supplier_gstin: supplierGstin || undefined,
+          supplier_phone: supplierPhone || undefined,
           invoice_no: invoiceNo || undefined,
           invoice_date: invoiceDate,
           tax_percent: taxPercent,
+          bill_discount: billDiscount,
           paid,
           notes: notes || undefined,
           lines: lines.map((l) => ({
             medicine_name: l.medicine_name,
+            hsn: l.hsn || undefined,
             batch_no: l.batch_no || undefined,
             expiry_date: l.expiry_date || undefined,
             qty: l.qty === '' ? undefined : Number(l.qty),
+            free_qty: l.free_qty === '' ? 0 : Number(l.free_qty) || 0,
             purchase_price: l.purchase_price === '' ? undefined : Number(l.purchase_price),
             mrp: l.mrp === '' ? undefined : Number(l.mrp),
             tax_percent: l.tax_percent === '' ? undefined : Number(l.tax_percent),
@@ -223,16 +285,8 @@ export default function InvoiceScanPage() {
         </div>
       </div>
 
-      {msg && (
-        <div className="badge ok">
-          {msg}
-        </div>
-      )}
-      {error && (
-        <div className="badge danger">
-          {error}
-        </div>
-      )}
+      {msg && <div className="badge ok">{msg}</div>}
+      {error && <div className="badge danger">{error}</div>}
 
       {imagePath && (
         <p className="muted" style={{ fontSize: '0.85rem' }}>
@@ -252,6 +306,22 @@ export default function InvoiceScanPage() {
             />
           </div>
           <div className="field">
+            <label>Supplier GSTIN</label>
+            <input
+              value={supplierGstin}
+              onChange={(e) => setSupplierGstin(e.target.value)}
+              placeholder="Optional"
+            />
+          </div>
+          <div className="field">
+            <label>Supplier phone</label>
+            <input
+              value={supplierPhone}
+              onChange={(e) => setSupplierPhone(e.target.value)}
+              placeholder="Optional"
+            />
+          </div>
+          <div className="field">
             <label>Invoice no</label>
             <input value={invoiceNo} onChange={(e) => setInvoiceNo(e.target.value)} />
           </div>
@@ -265,12 +335,21 @@ export default function InvoiceScanPage() {
             />
           </div>
           <div className="field">
-            <label>Tax %</label>
+            <label>Default GST %</label>
             <input
               type="number"
               step="0.01"
               value={taxPercent}
               onChange={(e) => setTaxPercent(Number(e.target.value))}
+            />
+          </div>
+          <div className="field">
+            <label>Bill discount ₹</label>
+            <input
+              type="number"
+              step="0.01"
+              value={billDiscount}
+              onChange={(e) => setBillDiscount(Number(e.target.value))}
             />
           </div>
           <div className="field">
@@ -294,12 +373,15 @@ export default function InvoiceScanPage() {
             <thead>
               <tr>
                 <th>Medicine</th>
-                <th>Catalog match</th>
+                <th>HSN</th>
+                <th>Catalog</th>
                 <th>Batch</th>
                 <th>Expiry</th>
                 <th>Qty</th>
-                <th>Purchase ₹</th>
+                <th>Free</th>
+                <th>Rate ₹</th>
                 <th>MRP</th>
+                <th>GST %</th>
                 <th />
               </tr>
             </thead>
@@ -311,6 +393,12 @@ export default function InvoiceScanPage() {
                       value={line.medicine_name}
                       onChange={(e) => updateLine(idx, { medicine_name: e.target.value })}
                       required
+                    />
+                  </td>
+                  <td>
+                    <input
+                      value={line.hsn}
+                      onChange={(e) => updateLine(idx, { hsn: e.target.value })}
                     />
                   </td>
                   <td>
@@ -358,6 +446,13 @@ export default function InvoiceScanPage() {
                   <td>
                     <input
                       type="number"
+                      value={line.free_qty}
+                      onChange={(e) => updateLine(idx, { free_qty: e.target.value })}
+                    />
+                  </td>
+                  <td>
+                    <input
+                      type="number"
                       step="0.01"
                       value={line.purchase_price}
                       onChange={(e) => updateLine(idx, { purchase_price: e.target.value })}
@@ -370,6 +465,15 @@ export default function InvoiceScanPage() {
                       step="0.01"
                       value={line.mrp}
                       onChange={(e) => updateLine(idx, { mrp: e.target.value })}
+                    />
+                  </td>
+                  <td>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={line.tax_percent}
+                      onChange={(e) => updateLine(idx, { tax_percent: e.target.value })}
+                      placeholder={String(taxPercent)}
                     />
                   </td>
                   <td>
@@ -387,6 +491,14 @@ export default function InvoiceScanPage() {
             </tbody>
           </table>
         </div>
+
+        <div className="grid grid-3" style={{ marginTop: '0.75rem' }}>
+          <div className="muted">Subtotal: ₹{totals.subtotal.toFixed(2)}</div>
+          <div className="muted">Discount: ₹{totals.discount.toFixed(2)}</div>
+          <div className="muted">GST: ₹{totals.tax.toFixed(2)}</div>
+          <strong>Grand total: ₹{totals.total.toFixed(2)}</strong>
+        </div>
+
         <div className="btn-row">
           <button
             type="button"

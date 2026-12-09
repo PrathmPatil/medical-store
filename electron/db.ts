@@ -782,6 +782,16 @@ function migrateInvoiceScanExtensions() {
     );
     CREATE INDEX IF NOT EXISTS idx_invoice_scans_status ON invoice_scans(status);
   `);
+
+  const addCol = (table: string, col: string, ddl: string) => {
+    const cols = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+    if (cols.length && !cols.some((c) => c.name === col)) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl}`);
+    }
+  };
+  addCol('purchases', 'discount', 'discount REAL NOT NULL DEFAULT 0');
+  addCol('purchase_items', 'free_qty', 'free_qty INTEGER NOT NULL DEFAULT 0');
+  addCol('batches', 'supplier_id', 'supplier_id INTEGER');
 }
 
 /** Expand delivery statuses + POD fields without breaking existing rows */
